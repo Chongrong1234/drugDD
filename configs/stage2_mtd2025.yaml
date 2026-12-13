@@ -1,0 +1,47 @@
+seed: 42
+stage: stage2_mtd2025
+
+data:
+  data_root: "${oc.env:DATA_ROOT,./data}"
+  dataset: "mtd2025"
+  use_mock_if_missing: true
+  num_mock_samples: 128
+  max_seq_len: 72
+  max_torsions: 16
+  max_targets: 3
+  max_protein_len: 1536
+  esmc_dim: 1152
+  batch_size: 128
+  num_workers: 0
+  leakage_tanimoto_cutoff: 0.6
+  audit_log_path: "./logs/data_leakage_audit.json"
+
+model:
+  hidden_dim: 384
+  num_layers: 8
+  num_heads: 8
+  num_inducing_queries: 32
+  esmc_dim: 1152
+  num_props: 5
+  cond_dropout: 0.15
+  mlp_ratio: 4.0
+  dropout: 0.05
+
+diffusion:
+  topo_split_t: 0.6
+  topo_fast_gain: 0.85
+  lambda_mdlm: 1.0
+  lambda_torus: 1.0
+  lambda_clash: 0.0
+
+training:
+  epochs: 30
+  lr: 1.5e-4
+  weight_decay: 1.0e-2
+  grad_accum_steps: 2
+  max_grad_norm: 1.0
+  bf16: true
+  ema_decay: 0.999
+  pretrained_ckpt: "./checkpoints/stage1/best.pt"
+  log_dir: "./logs/stage2"
+  ckpt_dir: "./checkpoints/stage2"

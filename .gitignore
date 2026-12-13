@@ -1,0 +1,40 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Packaging & distribution
+build/
+dist/
+*.egg-info/
+src/*.egg-info/
+
+# Environments & caches
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Experiment outputs, datasets, logs, and model weights (root-anchored)
+/outputs/
+/multirun/
+/checkpoints/
+/logs/
+/wandb/
+/data/
+*.ckpt
+*.pt
+*.pth
+*.h5
+*.hdf5
+*.parquet
+*.pdbqt
+*.part
+
+# OS / Editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,45 @@
+seed: 42
+stage: stage1_geom
+
+data:
+  data_root: "${oc.env:DATA_ROOT,./data}"
+  dataset: "geom_drugs"
+  use_mock_if_missing: true
+  num_mock_samples: 128
+  max_seq_len: 72
+  max_torsions: 16
+  max_targets: 3
+  max_protein_len: 1536
+  esmc_dim: 1152
+  batch_size: 256
+  num_workers: 0
+
+model:
+  hidden_dim: 384
+  num_layers: 8
+  num_heads: 8
+  num_inducing_queries: 32
+  esmc_dim: 1152
+  num_props: 5
+  cond_dropout: 1.0  # Unconditional chemical prior in Stage 1
+  mlp_ratio: 4.0
+  dropout: 0.05
+
+diffusion:
+  topo_split_t: 0.6
+  topo_fast_gain: 0.85
+  lambda_mdlm: 1.0
+  lambda_torus: 1.0
+  lambda_clash: 0.0
+  clash_threshold_angstrom: 1.75
+
+training:
+  epochs: 20
+  lr: 3.0e-4
+  weight_decay: 1.0e-2
+  grad_accum_steps: 1
+  max_grad_norm: 1.0
+  bf16: true
+  ema_decay: 0.999
+  log_dir: "./logs/stage1"
+  ckpt_dir: "./checkpoints/stage1"

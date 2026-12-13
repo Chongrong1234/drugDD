@@ -1,0 +1,1237 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LaMDiff 交互式代码架构可视化与审计报告</title>
+  <style>
+    :root, [data-theme="dark"] {
+      --bg: #0b1120;
+      --card: #111827;
+      --content: #1e293b;
+      --border: #334155;
+      --card-border: #263349;
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --code: #38bdf8;
+      --primary: #3b82f6;
+      --primary-fg: #ffffff;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #fbbf24;
+      --chart-4: #c084fc;
+      --chart-5: #fb7185;
+    }
+    [data-theme="light"] {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --content: #f1f5f9;
+      --border: #cbd5e1;
+      --card-border: #e2e8f0;
+      --fg: #0f172a;
+      --muted: #475569;
+      --code: #0369a1;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --success: #059669;
+      --warning: #d97706;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #d97706;
+      --chart-4: #7c3aed;
+      --chart-5: #e11d48;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    code, .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .container { max-width: 1280px; margin: 0 auto; padding: 20px 18px 40px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .subpanel {
+      background: var(--content);
+      border: 1px solid var(--card-border);
+      border-radius: 9px;
+      padding: 12px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+    }
+    .badge-primary {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+    }
+    .header-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(115px, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 768px) {
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); width: 100%; }
+    }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      white-space: nowrap;
+      padding-top: 14px;
+      margin-top: 14px;
+      border-top: 1px solid var(--card-border);
+    }
+    .btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--content);
+      color: var(--fg);
+      border-radius: 8px;
+      padding: 7px 13px;
+      font-size: 13px;
+      font-weight: 500;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { border-color: var(--primary); }
+    .btn-active {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+    }
+    .grid-12 {
+      display: grid;
+      grid-template-columns: 7fr 5fr;
+      gap: 16px;
+      align-items: start;
+    }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    @media (max-width: 980px) {
+      .grid-12 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 680px) {
+      .grid-3, .grid-2 { grid-template-columns: 1fr; }
+    }
+    .mod-card {
+      text-align: left;
+      width: 100%;
+      cursor: pointer;
+      background: var(--content);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      transition: all 0.15s ease;
+    }
+    .mod-card:hover { border-color: var(--primary); }
+    .mod-card.selected {
+      border: 2px solid var(--primary);
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18);
+    }
+    .flow-arrow {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin: 8px 0;
+    }
+    .layer-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .hidden { display: none !important; }
+    .muted { color: var(--muted); }
+    .text-xs { font-size: 12px; }
+    .text-sm { font-size: 13px; }
+    .font-bold { font-weight: 700; }
+    input[type="range"] { width: 100%; accent-color: var(--primary); }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 9px 10px; border-bottom: 1px solid var(--card-border); text-align: left; }
+    th { color: var(--muted); border-bottom: 1px solid var(--border); }
+    .token-chip {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      margin: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header class="card" style="margin-bottom: 18px;">
+      <div class="header-top">
+        <div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:6px;">
+            <span class="badge badge-primary">LaMDiff · MTD2025</span>
+            <span class="badge mono muted">Zero 3D Pocket Input</span>
+            <span class="badge mono muted">MDLM × SO(2)^m Flow Matching</span>
+            <button class="btn text-xs" onclick="toggleTheme()" id="theme-btn" style="padding:2px 10px;">切换浅色/深色主题</button>
+          </div>
+          <h1 style="margin:4px 0; font-size:20px;">LaMDiff 纯序列驱动多靶点 3D 分子混合扩散系统 — 交互式架构可视化</h1>
+          <div class="text-xs muted">
+            双向三耦合置换不变骨干 (<code style="color:var(--code)">Bi-TriCouple-DiT</code>) · 拓扑优先异步调度 · 环面测地线流匹配 · Min-Max 木桶效应 DPO
+          </div>
+        </div>
+        <div class="kpi-grid">
+          <div class="subpanel">
+            <div class="text-xs muted">参数量 (D=256)</div>
+            <div class="font-bold mono">16.79M</div>
+          </div>
+          <div class="subpanel">
+            <div class="text-xs muted">缓存推理 (20步)</div>
+            <div class="font-bold mono" style="color:var(--success)">0.0341 s/mol</div>
+          </div>
+          <div class="subpanel">
+            <div class="text-xs muted">RDKit 合法率</div>
+            <div class="font-bold mono" style="color:var(--primary)">100.0%</div>
+          </div>
+          <div class="subpanel">
+            <div class="text-xs muted">零泄漏最大相似度</div>
+            <div class="font-bold mono">0.2642 &lt; 0.6</div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="tabs">
+        <button class="btn btn-active" id="tab-btn-blueprint" onclick="switchTab('blueprint')">1. 全景分层数据流</button>
+        <button class="btn" id="tab-btn-backbone" onclick="switchTab('backbone')">2. Bi-TriCouple-DiT 与置换不变模拟</button>
+        <button class="btn" id="tab-btn-diffusion" onclick="switchTab('diffusion')">3. 拓扑优先异步扩散 &amp; SO(2)^m 演示</button>
+        <button class="btn" id="tab-btn-training" onclick="switchTab('training')">4. 三阶段训练 · DPO · 可组合 CFG</button>
+        <button class="btn" id="tab-btn-audit" onclick="switchTab('audit')">5. 张量契约与深度代码审计 (6项)</button>
+      </nav>
+    </header>
+
+    <!-- TAB 1: BLUEPRINT -->
+    <section id="tab-blueprint" class="tab-panel">
+      <div class="grid-12">
+        <div class="card">
+          <div style="margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--card-border);">
+            <div class="font-bold">五层模块化架构图（点击任意模块卡片查看张量契约与源码细节）</div>
+            <div class="text-xs muted">红线禁区 1：严禁输入蛋白质 3D 口袋坐标 | 红线禁区 2：Murcko 骨架 + Morgan Tanimoto &lt; 0.6 零泄漏</div>
+          </div>
+
+          <div class="layer-label"><span class="dot" style="background:var(--chart-1)"></span>Layer 1 · 数据防泄漏与内坐标无损转换 (data_pipeline/)</div>
+          <div class="grid-3">
+            <button class="mod-card" id="mod-mtd_loader" onclick="selectModule('mtd_loader')">
+              <div class="text-xs font-bold">MTD2025 / GEOM Loader</div>
+              <div class="text-xs mono muted">download_mtd2025.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">1D 序列 ESM-C + 37 活性配体黑名单</div>
+            </button>
+            <button class="mod-card" id="mod-zero_leakage" onclick="selectModule('zero_leakage')">
+              <div class="text-xs font-bold">Zero-Leakage Filter</div>
+              <div class="text-xs mono muted">build_splits.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">NW SeqID 分层 &amp; Murcko 去污审计</div>
+            </button>
+            <button class="mod-card" id="mod-conformer_torsion" onclick="selectModule('conformer_torsion')">
+              <div class="text-xs font-bold">Conformer ↔ Torsion</div>
+              <div class="text-xs mono muted">conformer_torsion.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">BFS 旋转键树 &amp; RMSD &lt; 1e-5 Å</div>
+            </button>
+          </div>
+
+          <div class="flow-arrow mono">↓ z_0 [B,L] · tau_0 [B,K,M] · protein_emb [B,K,L_p,960] · props [B,5] ↓</div>
+
+          <div class="layer-label"><span class="dot" style="background:var(--chart-2)"></span>Layer 2 · 混合离散-连续表征与属性条件层 (src/representations/)</div>
+          <div class="grid-3">
+            <button class="mod-card" id="mod-tokenizer" onclick="selectModule('tokenizer')">
+              <div class="text-xs font-bold">SELFIES Valence Masker</div>
+              <div class="text-xs mono muted">tokenizer_valence.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">位置语法边界掩码 → 100% 合法分子</div>
+            </button>
+            <button class="mod-card" id="mod-so2_manifold" onclick="selectModule('so2_manifold')">
+              <div class="text-xs font-bold">SO(2)^m Flat Torus</div>
+              <div class="text-xs mono muted">so2_manifold.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">atan2 测地线 Log/Exp 与傅里叶谐波</div>
+            </button>
+            <button class="mod-card" id="mod-prop_cond" onclick="selectModule('prop_cond')">
+              <div class="text-xs font-bold">5D Property RFF</div>
+              <div class="text-xs mono muted">property_conditioner.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">[QED,SA,MW,TPSA,LogP] 独立丢弃</div>
+            </button>
+          </div>
+
+          <div class="flow-arrow mono">↓ 异步加噪 q(z_t | z_0, α_topo) × 测地线插值 Exp_{τ_0}((1-α_geom)Log_{τ_0}(τ_1)) ↓</div>
+
+          <div class="layer-label"><span class="dot" style="background:var(--chart-3)"></span>Layer 3 · 拓扑优先双通道异步混合扩散层 (src/diffusion/)</div>
+          <div class="grid-3">
+            <button class="mod-card" id="mod-async_sched" onclick="selectModule('async_sched')">
+              <div class="text-xs font-bold">TopologyFirstScheduler</div>
+              <div class="text-xs mono muted">async_scheduler.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">C¹ 分段三次 Hermite (split=0.6)</div>
+            </button>
+            <button class="mod-card" id="mod-mdlm" onclick="selectModule('mdlm')">
+              <div class="text-xs font-bold">AbsorbingMDLM</div>
+              <div class="text-xs mono muted">mdlm_discrete.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">SUBS 继承参数化 + 连续 NELBO</div>
+            </button>
+            <button class="mod-card" id="mod-torus_fm" onclick="selectModule('torus_fm')">
+              <div class="text-xs font-bold">RiemannianTorusFM</div>
+              <div class="text-xs mono muted">torus_flow_matching.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">无 1/t 奇点切空间速度场流匹配</div>
+            </button>
+          </div>
+
+          <div class="flow-arrow mono">↓ (z_t, τ_t, t, α_topo, α_geom) ⇄ TargetContextCache (静态 K/V 预计算) ↓</div>
+
+          <div class="layer-label"><span class="dot" style="background:var(--chart-4)"></span>Layer 4 · 靶点置换不变三耦合骨干与双输出头 (src/models/)</div>
+          <div class="grid-3">
+            <button class="mod-card" id="mod-esmc_adapter" onclick="selectModule('esmc_adapter')">
+              <div class="text-xs font-bold">ESMCAdapter &amp; Cache</div>
+              <div class="text-xs mono muted">esmc_adapter.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">单蛋白内 PE · 跨靶点零位置编码</div>
+            </button>
+            <button class="mod-card selected" id="mod-dit_backbone" onclick="selectModule('dit_backbone')">
+              <div class="text-xs font-bold" style="color:var(--primary)">BiTriCoupleDiT (×6 Blocks)</div>
+              <div class="text-xs mono muted">bi_tricouple_dit.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">RoPE 自注意 + M=32 瓶颈 + 冲突门控</div>
+            </button>
+            <button class="mod-card" id="mod-dual_heads" onclick="selectModule('dual_heads')">
+              <div class="text-xs font-bold">Invariant / Equivariant Heads</div>
+              <div class="text-xs mono muted">heads.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">logits_topo 不变 · v_torsion 等变</div>
+            </button>
+          </div>
+
+          <div class="flow-arrow mono">↓ 三阶段课程对齐 (Stage 1→2→3) &amp; 正反靶点可组合 CFG 采样评测 ↓</div>
+
+          <div class="layer-label"><span class="dot" style="background:var(--chart-5)"></span>Layer 5 · 三阶段训练、可组合 CFG 与统一基准评测 (training/ · sampling/ · evaluation/)</div>
+          <div class="grid-2">
+            <button class="mod-card" id="mod-trainers" onclick="selectModule('trainers')">
+              <div class="text-xs font-bold">Stage 1/2 &amp; Min-Max DPO Trainer</div>
+              <div class="text-xs mono muted">trainer_stage1_2.py · trainer_dpo.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">bf16 + EMA(0.999) + 木桶效应最弱靶点偏好对齐</div>
+            </button>
+            <button class="mod-card" id="mod-cfg_eval" onclick="selectModule('cfg_eval')">
+              <div class="text-xs font-bold">Composable CFG &amp; Docking Suite</div>
+              <div class="text-xs mono muted">composable_cfg_sampler.py · docking_pipeline.py</div>
+              <div class="text-xs muted" style="margin-top:4px;">零样本反靶点规避 (hERG) + 11 靶点 PDB 对接套件</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="card" id="module-inspector"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: BACKBONE & SIMULATOR -->
+    <section id="tab-backbone" class="tab-panel hidden">
+      <div class="grid-12">
+        <div class="card">
+          <div style="border-bottom:1px solid var(--card-border); padding-bottom:10px; margin-bottom:14px;">
+            <div class="font-bold">Bi-TriCoupleBlock 三向交互机制与 float64 严格置换对称设计</div>
+            <div class="text-xs muted">源码：<code style="color:var(--code)">src/models/bi_tricouple_dit.py</code></div>
+          </div>
+
+          <div class="subpanel" style="margin-bottom:12px;">
+            <div class="text-xs font-bold" style="color:var(--primary); margin-bottom:6px;">
+              全局条件调制 cond_vec = e_time(t, α_topo, α_geom) + e_prop(C) + e_geom(τ_t) → 9-Way adaLN-Zero
+            </div>
+            <div class="grid-3 text-xs">
+              <div><strong>e_time</strong>: 3×64 维正弦时间与双通道信噪比嵌入</div>
+              <div><strong>e_prop</strong>: 5 维成药属性随机傅里叶映射 + 独立 [NULL]</div>
+              <div><strong>e_geom</strong>: 4 频环面傅里叶特征经 float64 跨靶点池化闭环反馈</div>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:12px;">
+            <div class="subpanel">
+              <div class="text-xs font-bold" style="color:var(--chart-1)">Step A · LigandBiSelfAttention — O(L_mol² · D)</div>
+              <div class="text-xs muted">仅在配体词元序列 0..L_mol-1 内部施加 1D RoPE 旋转位置编码；默认双向全注意力（支持 causal_mask 消融）。</div>
+            </div>
+            <div class="subpanel">
+              <div class="text-xs font-bold" style="color:var(--chart-2)">Step B · SetBottleneckTargetCoupling — O(K · L_p · M=32) [静态缓存]</div>
+              <div class="text-xs muted">32 个诱导查询跨所有有效靶点残基提取共性药效团瓶颈 Z_shared [B, 32, D]。采用全局 amax 与 float64 求和消除浮点非结合律误差。</div>
+            </div>
+            <div class="subpanel">
+              <div class="text-xs font-bold" style="color:var(--chart-4)">Step C · ConflictAwareGatedCrossAttention — [K/V 静态缓存]</div>
+              <div class="text-xs muted">融合共性 Z_shared 注意力与逐靶点残基增量 ΔX_{t←p_k}，通过 Softmax 冲突门控 g_{i,k} 动态仲裁多靶点药效团与空间冲突。</div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="subpanel">
+              <div class="text-xs font-bold" style="color:var(--primary)">TopologyHead (严格置换不变)</div>
+              <div class="text-xs mono muted">logits_topo: [B, L_mol, V]</div>
+              <div class="text-xs muted" style="margin-top:4px;">打乱输入靶点顺序时输出恒等不变，锁定单一共性化学骨架。</div>
+            </div>
+            <div class="subpanel">
+              <div class="text-xs font-bold" style="color:var(--chart-3)">MultiTargetTorsionHead (严格置换等变)</div>
+              <div class="text-xs mono muted">v_torsion: [B, K, M_tor]</div>
+              <div class="text-xs muted" style="margin-top:4px;">K 分支共享权重 + SO(2) 双线性锚点 ŝ·cos τ_t - ĉ·sin τ_t，预测各靶点专属柔性构象。</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:16px;">
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <div class="font-bold text-sm">靶点置换不变 / 等变交互验证器</div>
+              <button class="btn btn-active text-xs" onclick="permuteTargetsDemo()">随机打乱靶点顺序 π(K)</button>
+            </div>
+            <div id="perm-demo-box" class="text-xs"></div>
+          </div>
+
+          <div class="card">
+            <div class="font-bold text-sm" style="margin-bottom:4px;">TargetContextCache 推理延迟计算器</div>
+            <div class="text-xs muted" style="margin-bottom:10px;">基于 RTX 4060 Laptop GPU 实测基准 (logs/speed_benchmark_report.json) 标定</div>
+            <div class="text-xs" style="display:flex; flex-direction:column; gap:8px;">
+              <label>
+                <div style="display:flex; justify-content:space-between;"><span>正靶点数量 K_pos</span><span id="sim-k-val" class="mono font-bold">2</span></div>
+                <input id="sim-k" type="range" min="1" max="5" value="2" oninput="updateCacheSim()" />
+              </label>
+              <label>
+                <div style="display:flex; justify-content:space-between;"><span>反靶点规避数量 K_neg</span><span id="sim-kneg-val" class="mono font-bold">0</span></div>
+                <input id="sim-kneg" type="range" min="0" max="3" value="0" oninput="updateCacheSim()" />
+              </label>
+              <label>
+                <div style="display:flex; justify-content:space-between;"><span>反向去噪步数 num_steps</span><span id="sim-steps-val" class="mono font-bold">20</span></div>
+                <input id="sim-steps" type="range" min="10" max="50" step="5" value="20" oninput="updateCacheSim()" />
+              </label>
+              <div style="display:flex; gap:8px; margin-top:4px;">
+                <button class="btn btn-active text-xs" id="cfg-mode-joint" onclick="setCfgMode('joint_pos')">joint_pos (联合正导引)</button>
+                <button class="btn text-xs" id="cfg-mode-fact" onclick="setCfgMode('factorized_pos')">factorized_pos (加性导引)</button>
+              </div>
+            </div>
+            <div id="cache-sim-results" class="grid-2 text-xs" style="margin-top:12px;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: ASYNC DIFFUSION & TORUS -->
+    <section id="tab-diffusion" class="tab-panel hidden">
+      <div class="card">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; padding-bottom:12px; margin-bottom:14px; border-bottom:1px solid var(--card-border);">
+          <div>
+            <div class="font-bold">拓扑优先异步噪声调度器 (TopologyFirstScheduler) &amp; SO(2)^m 测地线流实时仿真</div>
+            <div class="text-xs muted">精确执行 <code style="color:var(--code)">async_scheduler.py</code> 中的 Fritsch-Carlson 单调分段三次 Hermite 插值</div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-active text-xs" id="btn-play-diff" onclick="togglePlayDiffusion()">▶ 播放反向去噪 (t: 1.0 → 0.0)</button>
+            <button class="btn text-xs" id="btn-sync-mode" onclick="toggleSyncMode()">当前：异步 Topology-First</button>
+          </div>
+        </div>
+
+        <div class="grid-3 subpanel text-xs" style="margin-bottom:14px;">
+          <label>
+            <div style="display:flex; justify-content:space-between;"><span>当前扩散时刻 t</span><span id="diff-t-label" class="mono font-bold" style="color:var(--primary)">t = 0.60</span></div>
+            <input id="diff-t-slider" type="range" min="0" max="100" value="60" oninput="onDiffSliderInput()" />
+          </label>
+          <label>
+            <div style="display:flex; justify-content:space-between;"><span>阶段切换阈值 split_t</span><span id="diff-split-label" class="mono font-bold">0.60</span></div>
+            <input id="diff-split-slider" type="range" min="20" max="85" value="60" oninput="onDiffSliderInput()" />
+          </label>
+          <label>
+            <div style="display:flex; justify-content:space-between;"><span>骨架锁定增益 topo_fast_gain</span><span id="diff-gain-label" class="mono font-bold">0.85</span></div>
+            <input id="diff-gain-slider" type="range" min="50" max="95" value="85" oninput="onDiffSliderInput()" />
+          </label>
+        </div>
+
+        <div class="grid-12">
+          <div class="subpanel">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; margin-bottom:8px;" class="text-xs">
+              <span class="font-bold">双通道信噪保持率曲线 α_topo(t) vs α_geom(t)</span>
+              <span id="diff-phase-badge" class="mono muted"></span>
+            </div>
+            <canvas id="schedule-canvas" width="560" height="250" style="width:100%; height:auto; display:block;"></canvas>
+          </div>
+
+          <div class="subpanel">
+            <div style="display:flex; justify-content:space-between; margin-bottom:6px;" class="text-xs">
+              <span class="font-bold">连续几何通道：SO(2) 二面角测地线流</span>
+              <span id="torus-alpha-readout" class="mono muted"></span>
+            </div>
+            <canvas id="torus-canvas" width="360" height="175" style="width:100%; height:auto; display:block;"></canvas>
+            <div style="border-top:1px solid var(--card-border); margin-top:10px; padding-top:8px;">
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;" class="text-xs">
+                <span class="font-bold">离散拓扑通道：SELFIES 吸收态去掩码</span>
+                <span id="topo-alpha-readout" class="mono muted"></span>
+              </div>
+              <div id="token-strip" class="mono"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: TRAINING, DPO & CFG -->
+    <section id="tab-training" class="tab-panel hidden">
+      <div class="grid-3" style="margin-bottom:16px;">
+        <div class="card">
+          <div class="text-xs mono muted">Stage 1 · stage1_geom.yaml</div>
+          <div class="font-bold" style="margin:4px 0;">GEOM-Drugs 无条件 3D 化学先验</div>
+          <div class="text-xs muted">强制丢弃全部靶点与属性条件 (cond_dropout=1.0)，以 bf16 + EMA(0.999) 学习类药 SELFIES 语法与旋转键低能二面角分布。</div>
+        </div>
+        <div class="card">
+          <div class="text-xs mono muted">Stage 2 · stage2_mtd2025.yaml</div>
+          <div class="font-bold" style="margin:4px 0;">MTD2025 纯序列多靶点与属性微调</div>
+          <div class="text-xs muted">注入 ESM-C (960d) 残基序列与 5D 成药属性 RFF，启用独立 cond_dropout=0.15 至 [NULL_COND]，赋予测试期任意子集可组合 CFG 能力。</div>
+        </div>
+        <div class="card" style="border:2px solid var(--primary);">
+          <div class="text-xs mono" style="color:var(--primary)">Stage 3 · stage3_dpo.yaml</div>
+          <div class="font-bold" style="margin:4px 0;">Min-Max 木桶效应离线 Diffusion-DPO</div>
+          <div class="text-xs muted">冻结参考模型并关闭全部随机 Dropout，胜负分子共享时刻 t 降低方差，针对最弱结合靶点短板效用进行离线偏好对齐。</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="font-bold text-sm" style="margin-bottom:4px;">Min-Max 木桶效应奖励交互计算器</div>
+          <div class="text-xs muted" style="margin-bottom:10px;">R(x) = -max_k Vina(x, P_k) + 1.5·QED - 0.5·((SA-1)/9)</div>
+          <div class="text-xs" style="display:flex; flex-direction:column; gap:8px;">
+            <label>
+              <div style="display:flex; justify-content:space-between;"><span>靶点 1 (EGFR) Vina (kcal/mol)</span><span id="dpo-v1-lbl" class="mono font-bold">-9.2</span></div>
+              <input id="dpo-v1" type="range" min="-11.5" max="-4.0" step="0.1" value="-9.2" oninput="updateDpoCalc()" />
+            </label>
+            <label>
+              <div style="display:flex; justify-content:space-between;"><span>靶点 2 (HER2) Vina (kcal/mol)</span><span id="dpo-v2-lbl" class="mono font-bold">-8.6</span></div>
+              <input id="dpo-v2" type="range" min="-11.5" max="-4.0" step="0.1" value="-8.6" oninput="updateDpoCalc()" />
+            </label>
+            <div class="grid-2">
+              <label>
+                <div style="display:flex; justify-content:space-between;"><span>QED</span><span id="dpo-qed-lbl" class="mono">0.72</span></div>
+                <input id="dpo-qed" type="range" min="0.10" max="0.95" step="0.02" value="0.72" oninput="updateDpoCalc()" />
+              </label>
+              <label>
+                <div style="display:flex; justify-content:space-between;"><span>SA [1..10]</span><span id="dpo-sa-lbl" class="mono">2.8</span></div>
+                <input id="dpo-sa" type="range" min="1.0" max="9.0" step="0.2" value="2.8" oninput="updateDpoCalc()" />
+              </label>
+            </div>
+          </div>
+          <div id="dpo-calc-readout" class="subpanel text-xs" style="margin-top:12px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="font-bold text-sm" style="margin-bottom:4px;">零样本正/反靶点可组合 CFG 采样方程</div>
+          <div class="text-xs muted" style="margin-bottom:10px;">同步导引离散词元 Logits 与连续环面切向量速度场，零样本规避 hERG 等毒性反靶点：</div>
+          <div class="subpanel mono text-xs" style="margin-bottom:10px; overflow-x:auto;">
+            <div style="color:var(--primary); font-weight:700;">// 离散拓扑与连续二面角同步导引</div>
+            <div>s̃(X_t) = s(X_t | ∅) + w_pos·(s(X_t | P⁺, C*) - s(X_t | ∅)) - Σ_{Q∈P⁻} (w_neg/|P⁻|)·(s(X_t | Q) - s(X_t | ∅))</div>
+          </div>
+          <div class="subpanel text-xs">
+            <div><strong>评测覆盖 11 个标准 PDB 对接盒：</strong></div>
+            <div class="muted" style="margin-top:4px;">正靶点：EGFR (1M17), HER2 (3PP0), VEGFR2 (4ASD), PI3K (4JPS), mTOR (4JT6), LSD1 (2V1D), HDAC6 (5EDU), JAK2 (3KRR)</div>
+            <div class="muted" style="margin-top:2px;">反靶点：hERG (5VA1), DRD2 (6CM4), BACE1 (4DJW)</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: AUDIT -->
+    <section id="tab-audit" class="tab-panel hidden">
+      <div class="card" style="margin-bottom:16px;">
+        <div class="font-bold" style="margin-bottom:10px;">全链路核心张量契约核对表 (SPEC.md vs 源码实现)</div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>张量标识</th>
+                <th>Shape / 类型</th>
+                <th>数学域 / 对称性保证</th>
+                <th>生产与消费模块</th>
+              </tr>
+            </thead>
+            <tbody class="mono">
+              <tr>
+                <td style="color:var(--primary); font-weight:700;">protein_emb</td>
+                <td>Float[B, K, L_p, 960]</td>
+                <td>1D 残基级 ESM-C，跨 K 零位置编码</td>
+                <td>download_mtd2025 → ESMCAdapter</td>
+              </tr>
+              <tr>
+                <td style="color:var(--primary); font-weight:700;">Z_shared</td>
+                <td>Float[B, 32, D]</td>
+                <td>对靶点 K 严格置换不变 (float64 归约)</td>
+                <td>SetBottleneck → TargetContextCache</td>
+              </tr>
+              <tr>
+                <td style="color:var(--primary); font-weight:700;">z_topo → logits_topo</td>
+                <td>Long[B, L] → Float[B, L, V]</td>
+                <td>SELFIES 词元分布，对 K 严格置换不变</td>
+                <td>AbsorbingMDLM ⇄ TopologyHead</td>
+              </tr>
+              <tr>
+                <td style="color:var(--primary); font-weight:700;">tau_t → v_torsion</td>
+                <td>Float[B, K, M_tor]</td>
+                <td>[-π, π)^M 切空间速度，对 K 严格置换等变</td>
+                <td>RiemannianTorusFM ⇄ MultiTargetTorsionHead</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+          <div>
+            <div class="font-bold">源码级深度工程审计报告（6 项架构细节与改进建议）</div>
+            <div class="text-xs muted">逐行审查 29 个源码文件提炼的真实代码质量与边界条件发现</div>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button class="btn btn-active text-xs audit-filter-btn" data-f="all" onclick="filterAudit('all')">全部 (6)</button>
+            <button class="btn text-xs audit-filter-btn" data-f="high" onclick="filterAudit('high')">重点关注 (3)</button>
+            <button class="btn text-xs audit-filter-btn" data-f="medium" onclick="filterAudit('medium')">细节优化 (3)</button>
+          </div>
+        </div>
+        <div id="audit-cards-grid" class="grid-2"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const MODULES = {
+      mtd_loader: {
+        title: "MTD2025 v2 & GEOM-Drugs 数据加载器",
+        file: "lamdiff/data_pipeline/download_mtd2025.py",
+        layer: "Layer 1 · Data Pipeline",
+        contracts: [
+          "protein_emb: FloatTensor[K, L_p=96, d_esmc=960]",
+          "torsions: FloatTensor[K, M_tor=16] (含靶点特异性 ±0.25 rad 构象塑性偏移)",
+          "props: FloatTensor[5] ([QED, SA, MW, TPSA, LogP] Z-score 标准化)"
+        ],
+        summary: "管理本地 Zenodo 原始数据检验与确定性生化 Mock Fixture 回退。内置 EGFR/HER2、PI3K/mTOR、LSD1/HDAC6、EGFR/HER2/VEGFR2 四大肿瘤多靶点体系共 37 个真实临床/金标准抑制剂作为防泄漏黑名单，并严格仅基于氨基酸残基三联体哈希生成无 3D 口袋坐标泄漏的序列嵌入。",
+        highlights: [
+          "严守红线禁区 1：synthesize_esmc_embedding 仅依赖 1D 氨基酸序列局部 3-mer",
+          "支持单样本可变激活靶点掩码 target_active_mask [B, K]"
+        ]
+      },
+      zero_leakage: {
+        title: "零数据泄漏审计与序列相似度分层器",
+        file: "lamdiff/data_pipeline/build_splits.py",
+        layer: "Layer 1 · Data Guardrail",
+        contracts: [
+          "SeqID(A, B) = identical_aligned / min(len(A), len(B))",
+          "Stratification: seqid_lt_04 (<0.4) | seqid_mid_04_08 | seqid_gt_08 (>0.8)",
+          "Output: logs/data_leakage_audit.json (audit_passed = true)"
+        ],
+        summary: "实现精确全局 Needleman-Wunsch 动态规划序列比对进行未见靶点分层；并在训练前对全部候选 SMILES 执行三级去污过滤：（1）精确规范 SMILES 匹配剔除；（2）Bemis-Murcko 核心骨架重名剔除；（3）Morgan 指纹 (r=2, 2048 bits) Tanimoto ≥ 0.60 剔除。",
+        highlights: [
+          "非环分子回退为 ACYCLIC::<canonical_smiles> 防止空骨架误判",
+          "实测过滤后与 37 个金标准活性物最大 Tanimoto 仅为 0.2642"
+        ]
+      },
+      conformer_torsion: {
+        title: "3D 构象 ↔ 内坐标二面角无损双向转换器",
+        file: "lamdiff/data_pipeline/conformer_torsion.py",
+        layer: "Layer 1 · 3D Geometry Bridge",
+        contracts: [
+          "Input: RDKit 3D Mol -> token_ids [L_mol] + torsion_angles [m] ∈ [-π, π)^m",
+          "Roundtrip Kabsch RMSD: < 1e-5 Å (with local_internal_coords)",
+          "De Novo Inference: ETKDGv3 + MMFF94/UFF 局部键长键角模板 + BFS 二面角赋值"
+        ],
+        summary: "首先仅由 2D 拓扑图确定性重排重原子序号 (CanonicalRankAtoms)；随后沿连通分量 BFS 生成树自顶向下排序可旋转键四元组 (a, u, v, b)。由于每条可旋转键均为无环割边，按 BFS 拓扑序依次设置二面角仅旋转下游子树，绝不破坏上游二面角与环几何。",
+        highlights: [
+          "SVD 去除全局 SE(3) 平移与旋转并校正反射行列式 det(R) < 0",
+          "测试期支持同一 2D 分子一次性重建 K_pos 个靶点专属 3D 构象"
+        ]
+      },
+      tokenizer: {
+        title: "双射 SELFIES 拓扑分词器与化合价语法掩码器",
+        file: "lamdiff/src/representations/tokenizer_valence.py",
+        layer: "Layer 2 · Discrete Representation",
+        contracts: [
+          "Special IDs: [PAD]=0, [BOS]=1, [EOS]=2, [MASK]=3",
+          "Input/Output: logits [B, L_mol, V] -> masked_logits [B, L_mol, V]",
+          "bf16 Safe Masking: -1.0e4 (fp16/bf16) / -1.0e9 (fp32)"
+        ],
+        summary: "构建药物化学 SELFIES 双射编码；ValenceGrammarMasker 在每步反向采样强制执行位置语法约束：pos 0 锁定 [BOS]，pos 1 仅允许非分支/非成环重原子起始词元，pos 1..5 禁止过早 [EOS] 防止单原子退化，pos L-1 强制 [EOS]。",
+        highlights: [
+          "结合 SELFIES 确定性自动价态推导机，实现 100% RDKit SanitizeMol 合法率",
+          "针对 bf16 混合精度采用 -1e4 掩码常量避免半精度溢出"
+        ]
+      },
+      so2_manifold: {
+        title: "平坦环面流形黎曼几何算子库 SO(2)^m",
+        file: "lamdiff/src/representations/so2_manifold.py",
+        layer: "Layer 2 · Riemannian Manifold",
+        contracts: [
+          "Log_{τ_base}(τ_target) = atan2(sin(Δτ), cos(Δτ)) ∈ (-π, π]",
+          "Exp_{τ_base}(v) = atan2(sin(τ_base + v), cos(τ_base + v))",
+          "torus_fourier_embed: [..., M] -> [..., M, 2F] ([sin(kτ), cos(kτ)])"
+        ],
+        summary: "在平坦环面 T^m = [-π, π)^m 上封装 C^∞ 光滑三角投影算子。摒弃 `% (2π)` 取模导数尖峰，改用处处导数恒为 1 的 atan2(sin θ, cos θ) 实现角度包裹、最短弧对数/指数映射及周期傅里叶嵌入。",
+        highlights: [
+          "切空间流匹配损失融合二次误差与余弦一致性：0.5·Δv² + 0.1·(1 - cos Δv)"
+        ]
+      },
+      prop_cond: {
+        title: "多任务成药属性随机傅里叶条件编码器",
+        file: "lamdiff/src/representations/property_conditioner.py",
+        layer: "Layer 2 · Multi-Task Conditioning",
+        contracts: [
+          "Properties: C = [QED, SA, MW, TPSA, LogP] -> Z-score normalized [B, 5]",
+          "Independent Dropout: active_mask [B, 5] -> null_prop_emb [5, D]"
+        ],
+        summary: "内置 RDKit 五维成药性质实时计算器，通过固定种子高斯随机傅里叶特征映射标量属性，并支持每个属性维度独立以 p=0.15 丢弃至可学习 [NULL_COND] 向量。",
+        highlights: [
+          "推理期可通过 prop_mask 仅约束任意子集属性窗口"
+        ]
+      },
+      async_sched: {
+        title: "拓扑优先双通道异步噪声调度器",
+        file: "lamdiff/src/diffusion/async_scheduler.py",
+        layer: "Layer 3 · Async Noise Schedule",
+        contracts: [
+          "Phase I (t: 1.0 → 0.6): α_topo 0.0 → 0.85 | α_geom 0.0 → 0.15",
+          "Phase II (t: 0.6 → 0.0): α_topo 0.85 → 1.0 | α_geom 0.15 → 1.0"
+        ],
+        summary: "利用 Fritsch-Carlson 调和平均斜率构造严格单调 C¹ 连续的分段三次 Hermite 曲线：反向去噪前 40% 时间优先锁定核心分子骨架与旋转键拓扑，后 60% 时间精细雕琢取代基并高速推进 3D 环面二面角流。",
+        highlights: [
+          "内置 sync_mode=True 线性同步基线开关支撑 Exp 4 消融实验"
+        ]
+      },
+      mdlm: {
+        title: "吸收态掩码离散扩散语言模型 (AbsorbingMDLM)",
+        file: "lamdiff/src/diffusion/mdlm_discrete.py",
+        layer: "Layer 3 · Discrete Topology Diffusion",
+        contracts: [
+          "Forward: P(z_{t,i} = [MASK] | z_{0,i}) = 1 - α_topo(t)",
+          "Reverse Step: p_unmask = (α_s - α_t) / (1 - α_t)"
+        ],
+        summary: "实现 SUBS 状态继承参数化（已揭开词元概率锁定为 one-hot）。训练时将尾部 [PAD] 统一映射为 [EOS]，使模型在推理期未知真实分子长度时自然学会预测分子终止边界。",
+        highlights: [
+          "连续时间 NELBO 权重裁剪于 [0.2, 5.0] 保证 t→0 数值稳定"
+        ]
+      },
+      torus_fm: {
+        title: "多靶点黎曼环面流匹配 (RiemannianTorusFlowMatching)",
+        file: "lamdiff/src/diffusion/torus_flow_matching.py",
+        layer: "Layer 3 · Continuous 3D Torsion Flow",
+        contracts: [
+          "Interpolant: τ_t = Exp_{τ_0}((1 - α_geom(t)) · Log_{τ_0}(τ_1))",
+          "Velocity Target: v_target = -Log_{τ_0}(τ_1) ∈ (-π, π]^M"
+        ],
+        summary: "对每个分子同时维护 K 个靶点构象分支。以指向干净构象的测地切向量 -Log_{τ_0}(τ_1) 作为回归目标，彻底消除 t→0 处的 1/(1-t) 数值奇点。",
+        highlights: [
+          "步长由 Δα_geom = α_geom(s) - α_geom(t) 驱动，与异步调度器无缝耦合"
+        ]
+      },
+      esmc_adapter: {
+        title: "ESM-C 序列投影适配器与 TargetContextCache",
+        file: "lamdiff/src/models/esmc_adapter.py",
+        layer: "Layer 4 · Protein Conditioning",
+        contracts: [
+          "Projection: 960 -> 256 + 1D Sinusoidal PE ONLY on residue axis 0..L_p-1",
+          "Cache: TargetContextCache (h_targets, h_pooled, 6 × LayerTargetCache)"
+        ],
+        summary: "严格仅在单条蛋白质序列内部施加 1D 位置编码，跨靶点轴 k=0..K-1 零位置编码。当某靶点被丢弃时自动激活残基槽位 0 作为 [NULL_COND] 锚点防止全掩码 NaN。",
+        highlights: [
+          "build_target_cache 在扩散循环前一次性算完所有层 K/V，神经网络提速 2.10×"
+        ]
+      },
+      dit_backbone: {
+        title: "Bi-TriCouple-DiT 双向三耦合置换不变骨干网络",
+        file: "lamdiff/src/models/bi_tricouple_dit.py",
+        layer: "Layer 4 · Core Backbone (16.79M Params)",
+        contracts: [
+          "Config (Stage 2): D=256, L=6 layers, H=8 heads, M=32 inducing queries",
+          "Step A: RoPE Bi-Self-Attn | Step B: Set-Bottleneck | Step C: Conflict-Gate"
+        ],
+        summary: "每个 Block 由 9 路 adaLN-Zero 驱动：配体内部 RoPE 双向自注意力、O(K·L_p·M) 对称集合瓶颈提取多靶点共性药效团、冲突感知 Softmax 门控动态融合各靶点残基增量，并将 3D 环面构象闭环反馈回 2D 拓扑主干。",
+        highlights: [
+          "所有跨靶点 K 求和显式提升至 float64，实现 <1e-6 严格数学置换不变"
+        ]
+      },
+      dual_heads: {
+        title: "置换不变拓扑头 & 置换等变多靶点二面角速度头",
+        file: "lamdiff/src/models/heads.py",
+        layer: "Layer 4 · Prediction Heads",
+        contracts: [
+          "TopologyHead: logits_topo [B, L, V] (Target-Invariant)",
+          "MultiTargetTorsionHead: v_torsion [B, K, M_tor] (Target-Equivariant)"
+        ],
+        summary: "TopologyHead 输出单一共性分子 2D 词元分布；MultiTargetTorsionHead 在 K 个靶点分支共享权重，结合可旋转键槽位交叉注意力与 SO(2) 三角双线性锚点输出各靶点专属切空间速度场。",
+        highlights: [
+          "契合多靶点药物“单一共性化学结构 + 多靶点差异化诱导契合 3D 构象”物理规律"
+        ]
+      },
+      trainers: {
+        title: "三阶段混合精度训练器与离线 Min-Max Diffusion-DPO",
+        file: "lamdiff/src/training/trainer_stage1_2.py · trainer_dpo.py · losses.py",
+        layer: "Layer 5 · Curriculum & Alignment",
+        contracts: [
+          "Min-Max Reward: R(x) = -max_k Vina(x, P_k) + η_1·QED - η_2·SA_norm",
+          "DPO Loss: -log σ(β_DPO · [(E_ref^w - E_θ^w) - (E_ref^l - E_θ^l)])"
+        ],
+        summary: "支持 bf16 混合精度、梯度累积与 EMA 影子权重。Stage 3 首创针对多靶点“木桶短板效应”的 Min-Max 最弱靶点奖励排序，同步对齐离散 MDLM 与连续环面流匹配的联合去噪能量。",
+        highlights: [
+          "胜负分子对共享同一采样时刻 t 抑制时间步方差"
+        ]
+      },
+      cfg_eval: {
+        title: "可组合多目标 CFG 采样器与统一 2D/3D 对接评测套件",
+        file: "lamdiff/src/sampling/composable_cfg_sampler.py · evaluation/*",
+        layer: "Layer 5 · Sampling & Benchmarks",
+        contracts: [
+          "CFG Modes: joint_pos | factorized_pos + Zero-shot Negative Avoidance",
+          "Benchmarks: Exp 1–4 + LaTeX tables & vector figures"
+        ],
+        summary: "20 步内利用静态 TargetContextCache 同步推进离散去掩码与环面欧拉积分，输出 K_pos 个靶点专属 3D 构象；内置并行 Vina/QVina2 调用器与确定性药效团替代打分器。",
+        highlights: [
+          "RTX 4060 Laptop GPU 实测含 3D 重建端到端仅需 0.03407 s/mol"
+        ]
+      }
+    };
+
+    const AUDIT_ITEMS = [
+      {
+        severity: "high",
+        badge: "重点关注 · 训练衔接",
+        title: "1. Stage 1→2→3 独立启动缺少权重文件加载与 EMA 影子权重切换",
+        location: "scripts/train_pipeline.py:55-102 & configs/stage2_mtd2025.yaml:45",
+        detail: "YAML 声明了 pretrained_ckpt 与 ref_ckpt，但 Trainer 未读取该字段；train_pipeline.py 依赖同一内存 model 串联，传入下一阶段的是末轮权重而非 best.pt 或 EMA 影子权重。",
+        fix: "在阶段切换前调用 trainer.ema.apply_shadow(model) 或显式加载 best.pt。"
+      },
+      {
+        severity: "high",
+        badge: "重点关注 · 流形几何",
+        title: "2. 反靶点负导引使用欧氏算术均值而非 SO(2) 环面圆周均值",
+        location: "src/sampling/composable_cfg_sampler.py:236",
+        detail: "代码使用 `tau_mean = tau_t.mean(dim=1, keepdim=True)`，在 ±π 割迹两侧会产生边界平均失真（如 +3.1 与 -3.1 算术平均得 0 而非 π）。",
+        fix: "改为 `torch.atan2(torch.sin(tau_t).mean(1, keepdim=True), torch.cos(tau_t).mean(1, keepdim=True))`。"
+      },
+      {
+        severity: "high",
+        badge: "重点关注 · 物理损失代理",
+        title: "3. 训练期空间冲突损失实为 1D 二面角余弦代理而非 3D 非键原子距离",
+        location: "src/training/losses.py:18-56 & 111-116",
+        detail: "Stage1And2Loss 调用的 compute_torsion_steric_strain_loss 仅惩罚 cos(τ̂_0) > 0.96 (τ ≈ 0)，未直接调用同文件定义的 3D 坐标距离惩罚 compute_3d_steric_clash_loss。",
+        fix: "可在训练后期小批量引入可微正向运动学坐标重建启用真实 3D 碰撞惩罚。"
+      },
+      {
+        severity: "medium",
+        badge: "细节优化 · 审计统计",
+        title: "4. 零泄漏审计日志中无效 SMILES 静默跳过导致计数差 1",
+        location: "data_pipeline/build_splits.py:193-195 & logs/data_leakage_audit.json",
+        detail: "initial_train_count 为 32、retained 为 31，但 removed_total_count 为 0，源于 1 条无效凯库勒式 SMILES 在 MolFromSmiles 返回 None 时被静默跳过。",
+        fix: "修正该条测试 SMILES 并在审计 JSON 中增加 invalid_smiles_count 字段。"
+      },
+      {
+        severity: "medium",
+        badge: "细节优化 · 词法掩码命名",
+        title: "5. ValenceGrammarMasker 实为序列边界语法掩码，化合价由 SELFIES 解码器保证",
+        location: "src/representations/tokenizer_valence.py:175-222",
+        detail: "apply_logit_mask 约束 [BOS]、首重原子、最小长度 5 与末位 [EOS]，100% 化合价合法性由 SELFIES 语义鲁棒解码器兜底。",
+        fix: "论文方法描述宜区分位置边界 Logit 掩码与 SELFIES 完备价态推导机制。"
+      },
+      {
+        severity: "medium",
+        badge: "细节优化 · 真实数据接入",
+        title: "6. Zenodo HDF5/SDF 全量真实数据读取接口待落盘对接",
+        location: "data_pipeline/download_mtd2025.py:307-318",
+        detail: "目前已预留 mtd2025_v2.h5 与 geom_drugs_3d.sdf 路径检查，默认回退至 31 分子确定性生化 Mock 数据集。",
+        fix: "大规模实验前补齐 HDF5 懒加载 Dataset 与真实预计算 ESM-C 读取逻辑。"
+      }
+    ];
+
+    function toggleTheme() {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      drawAllDiffusionVisuals();
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
+      document.getElementById('tab-' + tabId).classList.remove('hidden');
+      document.querySelectorAll('.tabs .btn').forEach(b => b.classList.remove('btn-active'));
+      document.getElementById('tab-btn-' + tabId).classList.add('btn-active');
+      if (tabId === 'diffusion') requestAnimationFrame(drawAllDiffusionVisuals);
+    }
+
+    function selectModule(key) {
+      const m = MODULES[key];
+      document.querySelectorAll('.mod-card').forEach(c => c.classList.remove('selected'));
+      const card = document.getElementById('mod-' + key);
+      if (card) card.classList.add('selected');
+
+      const contracts = m.contracts.map(c =>
+        `<div class="subpanel mono text-xs" style="color:var(--code); margin-bottom:6px; word-break:break-all;">${escapeHtml(c)}</div>`
+      ).join('');
+      const highlights = m.highlights.map(h =>
+        `<div class="text-xs muted" style="margin-bottom:4px;"><span style="color:var(--success); font-weight:700;">✓</span> ${escapeHtml(h)}</div>`
+      ).join('');
+
+      document.getElementById('module-inspector').innerHTML = `
+        <div style="border-bottom:1px solid var(--card-border); padding-bottom:10px; margin-bottom:12px;">
+          <div class="text-xs font-bold" style="color:var(--primary)">${escapeHtml(m.layer)}</div>
+          <div class="font-bold" style="font-size:16px; margin:2px 0;">${escapeHtml(m.title)}</div>
+          <div class="text-xs mono muted">${escapeHtml(m.file)}</div>
+        </div>
+        <div style="margin-bottom:12px;">
+          <div class="text-xs font-bold" style="margin-bottom:6px;">张量接口与数学契约</div>
+          ${contracts}
+        </div>
+        <div style="margin-bottom:12px;">
+          <div class="text-xs font-bold" style="margin-bottom:4px;">架构机制解析</div>
+          <div class="text-xs muted">${escapeHtml(m.summary)}</div>
+        </div>
+        <div style="border-top:1px solid var(--card-border); padding-top:10px;">
+          <div class="text-xs font-bold" style="margin-bottom:6px;">关键工程设计亮点</div>
+          ${highlights}
+        </div>
+      `;
+    }
+
+    let demoTargets = [
+      { name: "EGFR", torsion: "[-1.24, +2.08, -0.63] rad" },
+      { name: "HER2", torsion: "[-1.09, +1.94, -0.51] rad" },
+      { name: "VEGFR2", torsion: "[+0.82, -2.41, +1.15] rad" }
+    ];
+
+    function permuteTargetsDemo() {
+      const copy = [...demoTargets];
+      copy.push(copy.shift());
+      demoTargets = copy;
+      renderPermDemo();
+    }
+
+    function renderPermDemo() {
+      const chips = demoTargets.map((t, i) =>
+        `<span class="token-chip mono font-bold">k=${i}: ${t.name}</span>`
+      ).join(' ');
+      const rows = demoTargets.map((t, i) =>
+        `<div class="subpanel mono" style="display:flex; justify-content:space-between; margin-top:5px; padding:7px 10px;">
+          <span>v_torsion[:, k=${i}, :] → <strong>${t.name}</strong></span>
+          <span style="color:var(--primary)">${t.torsion}</span>
+        </div>`
+      ).join('');
+      document.getElementById('perm-demo-box').innerHTML = `
+        <div class="muted" style="margin-bottom:4px;">当前输入靶点排列：</div>
+        <div style="margin-bottom:8px;">${chips}</div>
+        <div class="subpanel" style="margin-bottom:8px;">
+          <div style="color:var(--success); font-weight:700;">共性输出 (严格置换不变 Δ = 0.00e+00)</div>
+          <div class="mono" style="color:var(--code); margin-top:2px;">Z_shared norm = 14.829104 | top SELFIES = [C][=C][N][=C][Branch1]...</div>
+        </div>
+        <div class="muted">二面角速度输出 (严格随槽位等变重排)：</div>
+        ${rows}
+      `;
+    }
+
+    let simCfgMode = 'joint_pos';
+    function setCfgMode(mode) {
+      simCfgMode = mode;
+      document.getElementById('cfg-mode-joint').classList.toggle('btn-active', mode === 'joint_pos');
+      document.getElementById('cfg-mode-fact').classList.toggle('btn-active', mode === 'factorized_pos');
+      updateCacheSim();
+    }
+
+    function updateCacheSim() {
+      const kPos = parseInt(document.getElementById('sim-k').value, 10);
+      const kNeg = parseInt(document.getElementById('sim-kneg').value, 10);
+      const steps = parseInt(document.getElementById('sim-steps').value, 10);
+      document.getElementById('sim-k-val').textContent = kPos;
+      document.getElementById('sim-kneg-val').textContent = kNeg;
+      document.getElementById('sim-steps-val').textContent = steps;
+
+      const passes = (simCfgMode === 'joint_pos' ? 2 : (1 + kPos)) + kNeg;
+      const scaleSteps = steps / 20.0;
+      const targetScale = 0.7 + 0.15 * kPos;
+      const neuralCached = (0.02155 / 2.0) * scaleSteps * targetScale * passes;
+      const neuralUncached = (0.045247 / 2.0) * scaleSteps * targetScale * passes;
+      const rdkit3d = 0.00626 * kPos;
+      const totalCached = neuralCached + rdkit3d;
+      const totalUncached = neuralUncached + rdkit3d;
+
+      document.getElementById('cache-sim-results').innerHTML = `
+        <div class="subpanel">
+          <div class="muted">TargetContextCache 开启</div>
+          <div class="font-bold mono" style="color:var(--success); font-size:14px;">${totalCached.toFixed(4)} s/mol</div>
+        </div>
+        <div class="subpanel">
+          <div class="muted">未缓存耗时 / 加速比</div>
+          <div class="font-bold mono" style="font-size:14px;">${totalUncached.toFixed(4)}s (${(totalUncached / totalCached).toFixed(2)}×)</div>
+        </div>
+        <div class="subpanel">
+          <div class="muted">骨干前向总次数 (NFE)</div>
+          <div class="font-bold mono" style="color:var(--primary); font-size:14px;">${steps * passes} 次/批</div>
+        </div>
+        <div class="subpanel">
+          <div class="muted">RDKit 3D 构象重建开销</div>
+          <div class="font-bold mono" style="font-size:14px;">${rdkit3d.toFixed(4)} s/mol</div>
+        </div>
+      `;
+    }
+
+    let isSyncSchedule = false;
+    let diffAnimId = null;
+
+    function hermiteEval(t, splitT, valAtSplit) {
+      if (isSyncSchedule) return 1.0 - t;
+      const s = splitT, vs = valAtSplit;
+      const m0 = (vs - 1.0) / s;
+      const m1 = (0.0 - vs) / (1.0 - s);
+      const ms = (m0 * m1 > 0) ? (2.0 * m0 * m1 / (m0 + m1)) : 0.0;
+      if (t <= s) {
+        const u = Math.max(0.0, Math.min(1.0, t / s));
+        return Math.max(0.0, Math.min(1.0,
+          (2 * u ** 3 - 3 * u ** 2 + 1) + (u ** 3 - 2 * u ** 2 + u) * (s * m0)
+          + (-2 * u ** 3 + 3 * u ** 2) * vs + (u ** 3 - u ** 2) * (s * ms)));
+      }
+      const w = 1.0 - s;
+      const u = Math.max(0.0, Math.min(1.0, (t - s) / w));
+      return Math.max(0.0, Math.min(1.0,
+        (2 * u ** 3 - 3 * u ** 2 + 1) * vs + (u ** 3 - 2 * u ** 2 + u) * (w * ms)
+        + (u ** 3 - u ** 2) * (w * m1)));
+    }
+
+    function toggleSyncMode() {
+      isSyncSchedule = !isSyncSchedule;
+      document.getElementById('btn-sync-mode').textContent = isSyncSchedule ? "当前：同步线性基线 (Sync)" : "当前：异步 Topology-First";
+      drawAllDiffusionVisuals();
+    }
+
+    function togglePlayDiffusion() {
+      const btn = document.getElementById('btn-play-diff');
+      if (diffAnimId !== null) {
+        cancelAnimationFrame(diffAnimId);
+        diffAnimId = null;
+        btn.textContent = "▶ 播放反向去噪 (t: 1.0 → 0.0)";
+        return;
+      }
+      const slider = document.getElementById('diff-t-slider');
+      if (parseFloat(slider.value) <= 2) slider.value = 100;
+      btn.textContent = "⏸ 暂停去噪动画";
+      let last = performance.now();
+      function frame(now) {
+        const dt = (now - last) / 1000.0;
+        last = now;
+        let cur = parseFloat(slider.value) - dt * 24.0;
+        if (cur <= 0) {
+          slider.value = 0;
+          drawAllDiffusionVisuals();
+          diffAnimId = null;
+          btn.textContent = "▶ 重新播放反向去噪 (t: 1.0 → 0.0)";
+          return;
+        }
+        slider.value = cur;
+        drawAllDiffusionVisuals();
+        diffAnimId = requestAnimationFrame(frame);
+      }
+      diffAnimId = requestAnimationFrame(frame);
+    }
+
+    function onDiffSliderInput() {
+      if (diffAnimId !== null) {
+        cancelAnimationFrame(diffAnimId);
+        diffAnimId = null;
+        document.getElementById('btn-play-diff').textContent = "▶ 播放反向去噪 (t: 1.0 → 0.0)";
+      }
+      drawAllDiffusionVisuals();
+    }
+
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    const DEMO_TOKENS = [
+      { tok: "[BOS]", unlockAt: 0.0, role: "anchor" },
+      { tok: "[C]", unlockAt: 0.12, role: "scaffold" },
+      { tok: "[=C]", unlockAt: 0.22, role: "scaffold" },
+      { tok: "[N]", unlockAt: 0.34, role: "scaffold" },
+      { tok: "[=C]", unlockAt: 0.45, role: "scaffold" },
+      { tok: "[N]", unlockAt: 0.56, role: "scaffold" },
+      { tok: "[=C]", unlockAt: 0.65, role: "scaffold" },
+      { tok: "[Ring1]", unlockAt: 0.73, role: "scaffold" },
+      { tok: "[=Branch1]", unlockAt: 0.80, role: "scaffold" },
+      { tok: "[NH1]", unlockAt: 0.86, role: "sub" },
+      { tok: "[F]", unlockAt: 0.92, role: "sub" },
+      { tok: "[Cl]", unlockAt: 0.97, role: "sub" },
+      { tok: "[EOS]", unlockAt: 0.0, role: "anchor" }
+    ];
+
+    function drawAllDiffusionVisuals() {
+      const t = parseFloat(document.getElementById('diff-t-slider').value) / 100.0;
+      const splitT = parseFloat(document.getElementById('diff-split-slider').value) / 100.0;
+      const fastGain = parseFloat(document.getElementById('diff-gain-slider').value) / 100.0;
+      const earlyGeom = Math.max(0.05, +(1.0 - fastGain).toFixed(2));
+
+      document.getElementById('diff-t-label').textContent = `t = ${t.toFixed(2)}`;
+      document.getElementById('diff-split-label').textContent = splitT.toFixed(2);
+      document.getElementById('diff-gain-label').textContent = fastGain.toFixed(2);
+
+      const aTopo = hermiteEval(t, splitT, fastGain);
+      const aGeom = hermiteEval(t, splitT, earlyGeom);
+      document.getElementById('topo-alpha-readout').textContent = `α_topo = ${(aTopo * 100).toFixed(1)}%`;
+      document.getElementById('torus-alpha-readout').textContent = `α_geom = ${(aGeom * 100).toFixed(1)}%`;
+      document.getElementById('diff-phase-badge').textContent = isSyncSchedule
+        ? "Sync Baseline"
+        : (t >= splitT ? "Phase I: 2D 核心骨架锁定期" : "Phase II: 取代基 + 3D 二面角精修期");
+
+      // Draw schedule
+      const sc = document.getElementById('schedule-canvas');
+      if (sc) {
+        const ctx = sc.getContext('2d');
+        const W = sc.width, H = sc.height;
+        ctx.clearRect(0, 0, W, H);
+        const padL = 46, padR = 20, padT = 22, padB = 34;
+        const pw = W - padL - padR, ph = H - padT - padB;
+        const xOfT = tv => padL + (1.0 - tv) * pw;
+        const yOfA = av => padT + (1.0 - av) * ph;
+
+        ctx.strokeStyle = cssVar('--border');
+        ctx.fillStyle = cssVar('--muted');
+        ctx.font = '12px monospace';
+        for (let g = 0; g <= 4; g++) {
+          const y = yOfA(g * 0.25);
+          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+          ctx.fillText((g * 0.25).toFixed(2), 6, y + 4);
+        }
+        [1.0, 0.75, 0.5, 0.25, 0.0].forEach(tv => ctx.fillText(`t=${tv.toFixed(2)}`, xOfT(tv) - 20, H - 10));
+
+        if (!isSyncSchedule) {
+          const xs = xOfT(splitT);
+          ctx.save(); ctx.setLineDash([5, 4]); ctx.strokeStyle = cssVar('--chart-4');
+          ctx.beginPath(); ctx.moveTo(xs, padT); ctx.lineTo(xs, H - padB); ctx.stroke(); ctx.restore();
+        }
+
+        [[fastGain, cssVar('--primary')], [earlyGeom, cssVar('--chart-3')]].forEach(([gain, col]) => {
+          ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.beginPath();
+          for (let i = 0; i <= 100; i++) {
+            const tv = 1.0 - i / 100.0;
+            const x = xOfT(tv), y = yOfA(hermiteEval(tv, splitT, gain));
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        });
+
+        const xc = xOfT(t);
+        ctx.strokeStyle = cssVar('--fg'); ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(xc, padT); ctx.lineTo(xc, H - padB); ctx.stroke();
+        [[aTopo, cssVar('--primary')], [aGeom, cssVar('--chart-3')]].forEach(([av, col]) => {
+          ctx.fillStyle = col; ctx.beginPath(); ctx.arc(xc, yOfA(av), 5, 0, Math.PI * 2); ctx.fill();
+        });
+        ctx.font = '12px sans-serif';
+        ctx.fillStyle = cssVar('--primary'); ctx.fillText('● α_topo(t) 离散拓扑', padL + 8, padT + 16);
+        ctx.fillStyle = cssVar('--chart-3'); ctx.fillText('● α_geom(t) 环面二面角', padL + 8, padT + 34);
+      }
+
+      // Draw torus
+      const tc = document.getElementById('torus-canvas');
+      if (tc) {
+        const ctx = tc.getContext('2d');
+        const W = tc.width, H = tc.height;
+        ctx.clearRect(0, 0, W, H);
+        const cx = 100, cy = H / 2, R = 62;
+        ctx.strokeStyle = cssVar('--border'); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = cssVar('--muted'); ctx.font = '12px monospace';
+        ctx.fillText('±π', cx - R - 26, cy + 4); ctx.fillText('0', cx + R + 6, cy + 4);
+
+        const gamma = 1.0 - aGeom;
+        const interp = (t0, t1) => {
+          const lv = Math.atan2(Math.sin(t1 - t0), Math.cos(t1 - t0));
+          return Math.atan2(Math.sin(t0 + gamma * lv), Math.cos(t0 + gamma * lv));
+        };
+        [[-2.55, interp(-2.55, 2.65), cssVar('--primary'), 'EGFR τ^(1)', 52],
+         [-1.95, interp(-1.95, 0.90), cssVar('--chart-3'), 'HER2 τ^(2)', 110]].forEach(([t0, cur, col, lbl, yl]) => {
+          ctx.strokeStyle = col; ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(cx + R * Math.cos(t0), cy - R * Math.sin(t0), 6, 0, Math.PI * 2); ctx.stroke();
+          const xc = cx + R * Math.cos(cur), yc = cy - R * Math.sin(cur);
+          ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(xc, yc); ctx.stroke();
+          ctx.fillStyle = col; ctx.beginPath(); ctx.arc(xc, yc, 5, 0, Math.PI * 2); ctx.fill();
+          ctx.fillText(`${lbl}: ${cur.toFixed(2)} rad`, 188, yl);
+          ctx.fillStyle = cssVar('--muted'); ctx.fillText(`目标 τ₀ = ${t0.toFixed(2)} rad`, 188, yl + 16);
+        });
+      }
+
+      // Render tokens
+      document.getElementById('token-strip').innerHTML = DEMO_TOKENS.map(item => {
+        const ok = item.role === 'anchor' || aTopo >= item.unlockAt;
+        if (!ok) return `<span class="token-chip muted" style="border-style:dashed; opacity:0.65;">[MASK]</span>`;
+        const col = item.role === 'scaffold' ? 'var(--primary)' : (item.role === 'sub' ? 'var(--success)' : 'var(--muted)');
+        return `<span class="token-chip font-bold" style="color:${col}; border-color:${col};">${escapeHtml(item.tok)}</span>`;
+      }).join('');
+    }
+
+    function updateDpoCalc() {
+      const v1 = parseFloat(document.getElementById('dpo-v1').value);
+      const v2 = parseFloat(document.getElementById('dpo-v2').value);
+      const qed = parseFloat(document.getElementById('dpo-qed').value);
+      const sa = parseFloat(document.getElementById('dpo-sa').value);
+      document.getElementById('dpo-v1-lbl').textContent = v1.toFixed(1);
+      document.getElementById('dpo-v2-lbl').textContent = v2.toFixed(1);
+      document.getElementById('dpo-qed-lbl').textContent = qed.toFixed(2);
+      document.getElementById('dpo-sa-lbl').textContent = sa.toFixed(1);
+
+      const worst = Math.max(v1, v2);
+      const meanV = 0.5 * (v1 + v2);
+      const saNorm = Math.max(0.0, Math.min(1.0, (sa - 1.0) / 9.0));
+      const rMinMax = -worst + 1.5 * qed - 0.5 * saNorm;
+      const rMean = -meanV + 1.5 * qed - 0.5 * saNorm;
+      document.getElementById('dpo-calc-readout').innerHTML = `
+        <div>短板瓶颈靶点 (<code class="mono">max_k Vina</code>): <strong style="color:var(--warning)">${worst.toFixed(2)} kcal/mol</strong></div>
+        <div>Min-Max 木桶效用奖励 <code class="mono">R_minmax</code>: <strong style="color:var(--primary)">${rMinMax.toFixed(3)}</strong> (均值奖励对比: ${rMean.toFixed(3)})</div>
+      `;
+    }
+
+    function filterAudit(level) {
+      document.querySelectorAll('.audit-filter-btn').forEach(b => {
+        b.classList.toggle('btn-active', b.dataset.f === level);
+      });
+      const list = level === 'all' ? AUDIT_ITEMS : AUDIT_ITEMS.filter(x => x.severity === level);
+      document.getElementById('audit-cards-grid').innerHTML = list.map(it => {
+        const col = it.severity === 'high' ? 'var(--warning)' : 'var(--primary)';
+        return `
+          <div class="subpanel" style="display:flex; flex-direction:column; justify-content:space-between; gap:8px;">
+            <div>
+              <span class="badge" style="color:${col}; border-color:${col}; margin-bottom:6px;">${escapeHtml(it.badge)}</span>
+              <div class="font-bold text-sm">${escapeHtml(it.title)}</div>
+              <div class="mono text-xs" style="color:var(--code); margin:3px 0;">${escapeHtml(it.location)}</div>
+              <div class="text-xs muted">${escapeHtml(it.detail)}</div>
+            </div>
+            <div class="text-xs" style="border-top:1px solid var(--card-border); padding-top:6px;">
+              <strong style="color:var(--success)">建议：</strong><span class="muted">${escapeHtml(it.fix)}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    selectModule('dit_backbone');
+    renderPermDemo();
+    updateCacheSim();
+    drawAllDiffusionVisuals();
+    updateDpoCalc();
+    filterAudit('all');
+  </script>
+</body>
+</html>

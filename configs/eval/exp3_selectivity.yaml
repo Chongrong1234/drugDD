@@ -1,0 +1,19 @@
+experiment: exp3_selectivity
+seed: 42
+num_molecules: 64
+sampling_steps: 20
+pos_targets: ["EGFR", "HER2"]
+neg_off_targets: ["JAK2", "hERG"]
+pos_guidance_scale: 2.2
+neg_guidance_scale: 1.8
+cns_property_window:
+  qed_min: 0.55
+  sa_max: 4.0
+  mw_range: [250.0, 480.0]
+  tpsa_range: [40.0, 90.0]
+  logp_range: [1.5, 4.2]
+baselines:
+  - LaMGen_GenerateThenFilter
+  - PolyTamGen
+  - LaMDiff_NoNegativeGuidance
+output_dir: "./outputs/eval/exp3_selectivity"

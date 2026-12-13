@@ -1,0 +1,17 @@
+experiment: exp1_general
+seed: 42
+num_molecules_per_pair: 32
+sampling_steps: 20
+pos_guidance_scale: 2.0
+splits:
+  - dualdiff_test
+  - mtd2025_seqid_lt_04
+  - mtd2025_seqid_gt_08
+baselines:
+  - LaMGen
+  - PolyTamGen
+  - DualDiff
+  - CompDiff
+  - FuseDiff
+  - TamGen_GenThenPool
+output_dir: "./outputs/eval/exp1_general"

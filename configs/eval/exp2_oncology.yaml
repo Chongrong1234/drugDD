@@ -1,0 +1,21 @@
+experiment: exp2_oncology
+seed: 42
+num_molecules_per_system: 50
+sampling_steps: 20
+pos_guidance_scale: 2.2
+systems:
+  dual_targets:
+    - ["EGFR", "HER2"]
+    - ["PI3K", "mTOR"]
+    - ["LSD1", "HDAC6"]
+  triple_targets:
+    - ["EGFR", "HER2", "VEGFR2"]
+excluded_gold_actives_count: 37
+baselines:
+  - LaMGen_ZeroShot
+  - LaMGen_FewShot
+  - AIxFuse
+  - REINVENT_2_0
+  - CombiMOTS
+  - MT_ConBiFormer_GPT
+output_dir: "./outputs/eval/exp2_oncology"

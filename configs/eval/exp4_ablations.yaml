@@ -1,0 +1,11 @@
+experiment: exp4_ablations
+seed: 42
+num_molecules: 40
+variants:
+  - causal_ar_baseline
+  - sync_noise_schedule
+  - mean_pooling_targets
+  - without_stage3_dpo
+  - full_lamdiff
+pareto_steps: [5, 10, 20, 50]
+output_dir: "./outputs/eval/exp4_ablations"
