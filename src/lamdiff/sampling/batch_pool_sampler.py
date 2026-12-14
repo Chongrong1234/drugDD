@@ -58,6 +58,9 @@ def sample_large_pool_fast(
     neg_guidance_scale: float = 0.0,
     num_steps: int = 20,
     temperature: float = 0.65,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
+    remask_t_range: Tuple[float, float] = (0.2, 0.6),
     chunk_batch_size: int = 80,
     reconstruct_3d_indices: Optional[Sequence[int]] = None,
     reconstruct_all_3d: bool = True,
@@ -136,6 +139,9 @@ def sample_large_pool_fast(
             temperature=temperature,
             use_target_cache=True,
             reconstruct_3d=False,
+            unmask_strategy=unmask_strategy,  # type: ignore[arg-type]
+            remask_ratio=remask_ratio,
+            remask_t_range=remask_t_range,
             seed=seed + start,
         )
         all_smiles.extend(batch_out.smiles)

@@ -237,6 +237,10 @@ def run_arena1_test_set1(
     mols_per_pair: int,
     sample_temp: float,
     device: torch.device,
+    num_steps: int = 20,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
+    remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
     """Run Arena 1: Official Test Set 1 (20 External OOD Pairs, SeqID < 0.4)."""
@@ -258,8 +262,11 @@ def run_arena1_test_set1(
             device=device,
             seq_only_fair_mode=True,
             pos_guidance_scale=2.0,
-            num_steps=20,
+            num_steps=num_steps,
             temperature=sample_temp,
+            unmask_strategy=unmask_strategy,
+            remask_ratio=remask_ratio,
+            remask_t_range=remask_t_range,
             reconstruct_all_3d=True,
             seed=seed + 1000 + p_idx * 17,
         )
@@ -285,8 +292,11 @@ def run_arena1_test_set1(
             seq_only_fair_mode=False,
             target_props_vec=[0.74, 2.4, 415.0, 75.0, 3.1],
             pos_guidance_scale=2.2,
-            num_steps=20,
+            num_steps=num_steps,
             temperature=sample_temp,
+            unmask_strategy=unmask_strategy,
+            remask_ratio=remask_ratio,
+            remask_t_range=remask_t_range,
             reconstruct_all_3d=True,
             seed=seed + 2000 + p_idx * 17,
         )
@@ -337,12 +347,14 @@ def run_arena1_test_set1(
             "validity",
             "pains_free_rate",
             "posebusters_pass_rate",
+            "relaxed_posebusters_pass_rate",
             "uniqueness",
             "novelty",
             "int_div",
             "train_sim",
             "qed_mean",
             "sa_mean",
+            "failed_dock_rate",
             "top50_mean_vina",
             "top50_joint_max_vina",
             "mean_vina",
@@ -352,10 +364,16 @@ def run_arena1_test_set1(
             "dual_lt_minus9_rate",
             "conformer_rmsd",
             "rmsd_lt_2a_rate",
+            "steric_clash_rate",
+            "relaxed_steric_clash_rate",
             "torsion_angle_jsd",
             "sec_per_mol",
         ]
-        return {k: round(float(np.mean([m[k] for m in mlist])), 4) for k in keys}
+        out_agg: Dict[str, Any] = {}
+        for k in keys:
+            vals = [float(m[k]) for m in mlist if m.get(k) is not None]
+            out_agg[k] = round(float(np.mean(vals)), 4) if vals else None
+        return out_agg
 
     wins_vs_dualdiff = sum(
         1
@@ -392,6 +410,10 @@ def run_arena2_test_set2(
     dock_per_pair: int,
     sample_temp: float,
     device: torch.device,
+    num_steps: int = 20,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
+    remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
     """Run Arena 2: Official Test Set 2 (10 Hybrid Holdout Pairs, 1,000 mols/pair)."""
@@ -522,6 +544,10 @@ def run_arena3_jnk3_gsk3b(
     ft_epochs: int,
     sample_temp: float,
     device: torch.device,
+    num_steps: int = 20,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
+    remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
     """Run Arena 3: Official Table 1 JNK3 (4WHZ) & GSK3B (6Y9S) Zero-Shot & LaMDiff-FT."""
@@ -650,6 +676,10 @@ def run_arena4_oncology(
     gen_per_sys: int,
     sample_temp: float,
     device: torch.device,
+    num_steps: int = 20,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
+    remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
     """Run Arena 4: Official Oncology Dual & Triple-Target Systems (37 Sup. Table 5 Actives Excluded)."""
@@ -775,6 +805,10 @@ def run_arena5_selectivity_and_ablations(
     ablation_epochs: int,
     sample_temp: float,
     device: torch.device,
+    num_steps: int = 20,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
+    remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
     """Run Arena 5: Zero-Shot Off-Target Selectivity & Single-Variable Retrained Ablations."""
