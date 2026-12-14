@@ -218,8 +218,9 @@ def _extract_3d_geometry_distributions(
                 else:
                     AllChem.UFFOptimizeMolecule(mol_copy, maxIters=100)
                 mol_opt = Chem.RemoveHs(mol_copy)
-                rmsd = Chem.rdMolAlign.GetBestRMS(mol, mol_opt)
-                relax_rmsds.append(float(rmsd))
+                rmsd = float(Chem.rdMolAlign.GetBestRMS(mol, mol_opt))
+                if math.isfinite(rmsd) and rmsd < 100.0:
+                    relax_rmsds.append(rmsd)
                 relaxed_mols.append(mol_opt)
                 pos_opt = np.array(mol_opt.GetConformer(0).GetPositions(), dtype=np.float64)
                 opt_clash = False

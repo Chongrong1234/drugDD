@@ -70,7 +70,11 @@ def build_leakfree_training_real_vina_dpo_dataset(
     max_torsions: int,
     device: torch.device,
     num_pairs_target: int = 3072,
-    candidates_per_group: int = 48,
+    candidates_per_group: int = 96,
+    min_vina_margin: float = 1.5,
+    num_steps: int = 60,
+    unmask_strategy: str = "confidence",
+    remask_ratio: float = 0.10,
     eta_qed: float = 1.5,
     eta_sa: float = 0.5,
     seed: int = 42,
@@ -120,12 +124,14 @@ def build_leakfree_training_real_vina_dpo_dataset(
             device=device,
             seq_only_fair_mode=True,
             pos_guidance_scale=2.0,
-            num_steps=20,
-            temperature=0.72,
+            num_steps=num_steps,
+            temperature=0.68,
+            unmask_strategy=unmask_strategy,
+            remask_ratio=remask_ratio,
             reconstruct_all_3d=True,
             seed=seed + 500 * g_idx,
         )
-        valid_records: List[Tuple[float, Tensor, Tensor, Tensor, Tensor]] = []
+        valid_records: List[Tuple[float, float, float, Tensor, Tensor, Tensor, Tensor]] = []
         valid_mols_for_dock: List[Sequence[Chem.Mol]] = []
         valid_meta: List[Tuple[str, Chem.Mol]] = []
 
@@ -140,7 +146,7 @@ def build_leakfree_training_real_vina_dpo_dataset(
         vina_mat = real_vina_docker.dock_batch_multi_target(valid_mols_for_dock, [t1, t2])
         for row_i, (_, mol0) in enumerate(valid_meta):
             v_row = vina_mat[row_i]
-            if np.any(v_row >= -0.05):
+            if not np.all(np.isfinite(v_row)) or np.any(v_row >= -0.05):
                 continue
             pdict = compute_molecule_properties(mol0)
             raw_p = torch.tensor(
@@ -148,11 +154,7 @@ def build_leakfree_training_real_vina_dpo_dataset(
                 dtype=torch.float32,
             )
             norm_p = normalize_properties(raw_p)
-            rew = float(
-                compute_minmax_barrel_reward(
-                    v_row.tolist(), pdict["QED"], pdict["SA"], eta_qed, eta_sa
-                ).item()
-            )
+            worst_vina = float(np.max(v_row))
             decomp = decompose_conformer(
                 mol0,
                 tokenizer=tokenizer,
@@ -166,7 +168,9 @@ def build_leakfree_training_real_vina_dpo_dataset(
                 .repeat(3, 1)
             )
             tmask_t = torch.tensor(decomp.torsion_mask, dtype=torch.bool)
-            valid_records.append((rew, tok_t, tor_t, tmask_t, norm_p))
+            valid_records.append(
+                (-worst_vina, float(pdict["QED"]), float(pdict["SA"]), tok_t, tor_t, tmask_t, norm_p)
+            )
 
         if len(valid_records) < 4:
             continue
@@ -185,11 +189,16 @@ def build_leakfree_training_real_vina_dpo_dataset(
         t_act = torch.tensor([True, True, False], dtype=torch.bool)
 
         top_quar = max(2, len(valid_records) // 3)
-        winners = valid_records[:top_quar]
+        raw_winners = valid_records[:top_quar]
+        # Hard druggability filter on winners so DPO optimizes pure Vina without SA/QED collapse
+        filtered_winners = [r for r in raw_winners if r[1] >= 0.35 and r[2] <= 4.8]
+        winners = filtered_winners if len(filtered_winners) >= 2 else raw_winners
         losers = valid_records[-top_quar:]
-        for rw, wt, wtor, wtm, wp in winners:
-            for rl, lt, ltor, ltm, _ in losers:
-                if rw - rl >= 0.45:
+        eff_margin = min_vina_margin
+        group_pairs = 0
+        for rw, _, _, wt, wtor, wtm, wp in winners:
+            for rl, _, _, lt, ltor, ltm, _ in losers:
+                if rw - rl >= eff_margin:
                     raw_pref_pool.append(
                         DPOPreferencePair(
                             win_tokens=wt,
@@ -206,9 +215,42 @@ def build_leakfree_training_real_vina_dpo_dataset(
                             reward_lose=rl,
                         )
                     )
+                    group_pairs += 1
+        if group_pairs == 0:
+            for rw, _, _, wt, wtor, wtm, wp in winners:
+                for rl, _, _, lt, ltor, ltm, _ in losers:
+                    if rw - rl >= 1.0:
+                        raw_pref_pool.append(
+                            DPOPreferencePair(
+                                win_tokens=wt,
+                                win_torsions=wtor,
+                                win_torsion_mask=wtm,
+                                lose_tokens=lt,
+                                lose_torsions=ltor,
+                                lose_torsion_mask=ltm,
+                                props=wp,
+                                protein_emb=p_emb,
+                                protein_residue_mask=p_mask,
+                                target_active_mask=t_act,
+                                reward_win=rw,
+                                reward_lose=rl,
+                            )
+                        )
+                        group_pairs += 1
+        logger.info(
+            "[DPO %s/%s] n_valid=%d | win_max_vina=%.2f | lose_max_vina=%.2f | pairs=%d",
+            t1,
+            t2,
+            len(valid_records),
+            -float(np.mean([r[0] for r in winners])),
+            -float(np.mean([r[0] for r in losers])),
+            group_pairs,
+        )
 
     if not raw_pref_pool:
-        raise RuntimeError("Stage 3 Real-Vina DPO pool produced 0 pairs with margin >= 0.45!")
+        raise RuntimeError(
+            f"Stage 3 Real-Vina DPO pool produced 0 pairs with pure Vina margin >= {min_vina_margin}!"
+        )
 
     rng = np.random.default_rng(seed)
     chosen_idxs = rng.choice(
@@ -237,9 +279,9 @@ def run_arena1_test_set1(
     mols_per_pair: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 20,
-    unmask_strategy: str = "random",
-    remask_ratio: float = 0.0,
+    num_steps: int = 60,
+    unmask_strategy: str = "confidence",
+    remask_ratio: float = 0.10,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -285,7 +327,7 @@ def run_arena1_test_set1(
             sampler=sampler,
             target_ids=[t1, t2],
             esmc_embeddings=esmc_embeddings,
-            total_mols=min(50, mols_per_pair),
+            total_mols=mols_per_pair,
             seq_len=max_seq_len,
             empirical_lengths=geom_empirical_lengths,
             device=device,
@@ -410,9 +452,9 @@ def run_arena2_test_set2(
     dock_per_pair: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 20,
-    unmask_strategy: str = "random",
-    remask_ratio: float = 0.0,
+    num_steps: int = 60,
+    unmask_strategy: str = "confidence",
+    remask_ratio: float = 0.10,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -432,8 +474,10 @@ def run_arena2_test_set2(
             device=device,
             seq_only_fair_mode=True,
             pos_guidance_scale=2.0,
-            num_steps=20,
+            num_steps=60,
             temperature=sample_temp,
+            unmask_strategy="confidence",
+            remask_ratio=0.10,
             reconstruct_all_3d=False,
             reconstruct_3d_indices=list(range(rec_n)),
             seed=seed + 3000 + p_idx * 31,
@@ -544,9 +588,9 @@ def run_arena3_jnk3_gsk3b(
     ft_epochs: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 20,
-    unmask_strategy: str = "random",
-    remask_ratio: float = 0.0,
+    num_steps: int = 60,
+    unmask_strategy: str = "confidence",
+    remask_ratio: float = 0.10,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -561,8 +605,10 @@ def run_arena3_jnk3_gsk3b(
         device=device,
         seq_only_fair_mode=True,
         pos_guidance_scale=2.0,
-        num_steps=20,
+        num_steps=60,
         temperature=sample_temp,
+        unmask_strategy="confidence",
+        remask_ratio=0.10,
         reconstruct_all_3d=True,
         seed=seed + 4000,
     )
@@ -617,8 +663,10 @@ def run_arena3_jnk3_gsk3b(
         device=device,
         seq_only_fair_mode=True,
         pos_guidance_scale=2.0,
-        num_steps=20,
+        num_steps=60,
         temperature=sample_temp,
+        unmask_strategy="confidence",
+        remask_ratio=0.10,
         reconstruct_all_3d=True,
         seed=seed + 4500,
     )
@@ -640,8 +688,10 @@ def run_arena3_jnk3_gsk3b(
         seq_only_fair_mode=False,
         target_props_vec=[0.74, 2.1, 410.0, 78.0, 3.0],
         pos_guidance_scale=2.2,
-        num_steps=20,
+        num_steps=60,
         temperature=sample_temp,
+        unmask_strategy="confidence",
+        remask_ratio=0.10,
         reconstruct_all_3d=True,
         seed=seed + 4800,
     )
@@ -676,9 +726,9 @@ def run_arena4_oncology(
     gen_per_sys: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 20,
-    unmask_strategy: str = "random",
-    remask_ratio: float = 0.0,
+    num_steps: int = 60,
+    unmask_strategy: str = "confidence",
+    remask_ratio: float = 0.10,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -709,8 +759,10 @@ def run_arena4_oncology(
             device=device,
             seq_only_fair_mode=True,
             pos_guidance_scale=2.0,
-            num_steps=20,
+            num_steps=60,
             temperature=sample_temp,
+            unmask_strategy="confidence",
+            remask_ratio=0.10,
             reconstruct_all_3d=False,
             seed=seed + 5000 + s_idx * 100,
         )
@@ -805,9 +857,9 @@ def run_arena5_selectivity_and_ablations(
     ablation_epochs: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 20,
-    unmask_strategy: str = "random",
-    remask_ratio: float = 0.0,
+    num_steps: int = 60,
+    unmask_strategy: str = "confidence",
+    remask_ratio: float = 0.10,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -832,8 +884,10 @@ def run_arena5_selectivity_and_ablations(
         target_props_vec=[0.75, 2.3, 370.0, 66.0, 2.8],
         pos_guidance_scale=2.2,
         neg_guidance_scale=1.8,
-        num_steps=20,
+        num_steps=60,
         temperature=sample_temp,
+        unmask_strategy="confidence",
+        remask_ratio=0.10,
         reconstruct_all_3d=True,
         seed=seed + 6000,
     )
@@ -850,8 +904,10 @@ def run_arena5_selectivity_and_ablations(
         target_props_vec=[0.75, 2.3, 370.0, 66.0, 2.8],
         pos_guidance_scale=2.2,
         neg_guidance_scale=0.0,
-        num_steps=20,
+        num_steps=60,
         temperature=sample_temp,
+        unmask_strategy="confidence",
+        remask_ratio=0.10,
         reconstruct_all_3d=True,
         seed=seed + 6000,
     )
@@ -897,8 +953,10 @@ def run_arena5_selectivity_and_ablations(
             device=device,
             seq_only_fair_mode=True,
             pos_guidance_scale=2.0,
-            num_steps=20,
+            num_steps=60,
             temperature=sample_temp,
+            unmask_strategy="confidence",
+            remask_ratio=0.10,
             reconstruct_all_3d=True,
             seed=seed + 7000,
         )
@@ -983,8 +1041,10 @@ def run_arena5_selectivity_and_ablations(
             device=device,
             seq_only_fair_mode=True,
             pos_guidance_scale=2.0,
-            num_steps=20,
+            num_steps=60,
             temperature=sample_temp,
+            unmask_strategy="confidence",
+            remask_ratio=0.10,
             reconstruct_all_3d=True,
             seed=seed + 7000,
         )
