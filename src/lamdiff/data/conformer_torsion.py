@@ -66,6 +66,8 @@ def embed_3d_template(smiles_or_mol: Union[str, Chem.Mol], seed: int = 42) -> Ch
 
     params = AllChem.ETKDGv3()
     params.randomSeed = seed
+    params.maxIterations = 30
+    params.numThreads = 1
     params.useSmallRingTorsions = True
     status = AllChem.EmbedMolecule(mol_h, params)
     if status != 0:
@@ -210,6 +212,7 @@ def reconstruct_conformer(
     tokenizer: Optional[TopologyTokenizer] = None,
     local_internal_coords: Optional[np.ndarray] = None,
     seed: int = 42,
+    relax_mmff: bool = False,
 ) -> Chem.Mol:
     """Reconstruct a sanitized 3D RDKit ``Mol`` from topology tokens/SMILES + ``SO(2)^m`` torsions."""
     if isinstance(topology_input, str):
@@ -245,6 +248,23 @@ def reconstruct_conformer(
         if r >= len(angles_list):
             break
         rdMolTransforms.SetDihedralRad(conf, a, u, v, b, _wrap_rad_np(angles_list[r]))
+
+    if relax_mmff and local_internal_coords is None and len(quads) > 0:
+        try:
+            mol_h = Chem.AddHs(mol_3d, addCoords=True)
+            if AllChem.MMFFHasAllMoleculeParams(mol_h):
+                mm_props = AllChem.MMFFGetMoleculeProperties(mol_h)
+                ff = AllChem.MMFFGetMoleculeForceField(mol_h, mm_props)
+                if ff is not None:
+                    for r, (a, u, v, b) in enumerate(quads):
+                        if r >= len(angles_list):
+                            break
+                        deg = math.degrees(float(_wrap_rad_np(angles_list[r])))
+                        ff.MMFFAddTorsionConstraint(a, u, v, b, False, deg - 12.0, deg + 12.0, 25.0)
+                    ff.Minimize(maxIts=50)
+                    mol_3d = Chem.RemoveHs(mol_h)
+        except Exception:
+            pass
 
     Chem.SanitizeMol(mol_3d)
     return mol_3d

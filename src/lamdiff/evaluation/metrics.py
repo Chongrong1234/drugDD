@@ -79,46 +79,94 @@ def save_molecules_to_sdf(
     return out
 
 
-def compute_posebusters_pass_rate(
-    mols_3d: Sequence[Chem.Mol], max_eval: int = 256
-) -> float:
-    """Evaluate 3D conformers using PoseBusters (``config='mol'``) or geometric clash/RMSD fallback."""
-    valid_3d = [
-        m for m in mols_3d if m is not None and m.GetNumConformers() > 0
-    ][:max_eval]
+_PB_WORKER_BUSTER: Any = None
+
+
+def _init_pb_worker() -> None:
+    global _PB_WORKER_BUSTER
+    import os
+    os.environ["OMP_NUM_THREADS"] = "1"
+    from posebusters import PoseBusters
+    b = PoseBusters(config="mol", max_workers=0)
+    try:
+        for mod in b.config.get("modules", []):
+            if mod.get("name") == "energy_ratio" or mod.get("function") == "energy_ratio":
+                cs = mod.setdefault("chosen_settings", {})
+                cs["ensemble_number_conformations"] = 8
+                cs["num_threads"] = 1
+    except Exception:
+        pass
+    _PB_WORKER_BUSTER = b
+
+
+def _bust_one_mol_bytes(mol_bytes: bytes) -> float:
+    if _PB_WORKER_BUSTER is None:
+        return 0.0
+    try:
+        m = Chem.Mol(mol_bytes)
+        mh = Chem.AddHs(m, addCoords=True)
+        p_chk = AllChem.ETKDGv3()
+        p_chk.maxIterations = 12
+        p_chk.numThreads = 1
+        p_chk.randomSeed = 42
+        if AllChem.EmbedMolecule(Chem.Mol(mh), p_chk) != 0:
+            return 0.0
+        df = _PB_WORKER_BUSTER.bust([mh], None, None)
+        bool_cols = [c for c in df.columns if df[c].dtype == bool]
+        return 1.0 if (not bool_cols or bool(df[bool_cols].all(axis=1).iloc[0])) else 0.0
+    except Exception:
+        return 0.0
+
+
+def compute_posebusters_pass_rate(mols_3d: Sequence[Chem.Mol], max_eval: int = 64) -> float:
+    """Evaluate 3D conformers using 16-core parallel PoseBusters (config='mol', matching LaMGen Sup. Fig. 7B)."""
+    valid_3d = [m for m in mols_3d if m is not None and m.GetNumConformers() > 0][:max_eval]
     if not valid_3d:
         return 0.0
     try:
+        import multiprocessing as mp
+        import os
         from posebusters import PoseBusters
 
-        buster = PoseBusters(config="mol")
-        mols_h = []
-        for mol in valid_3d:
-            try:
-                mols_h.append(Chem.AddHs(Chem.Mol(mol), addCoords=True))
-            except Exception:
-                mols_h.append(mol)
+        if len(valid_3d) >= 8:
+            payloads = [m.ToBinary(Chem.PropertyPickleOptions.AllProps) for m in valid_3d]
+            n_w = min(16, len(payloads), os.cpu_count() or 8)
+            ctx = mp.get_context("spawn")
+            with ctx.Pool(processes=n_w, initializer=_init_pb_worker) as pool:
+                res = list(pool.imap(_bust_one_mol_bytes, payloads, chunksize=1))
+            return float(np.mean(res)) if res else 0.0
+
+        buster = PoseBusters(config="mol", max_workers=0)
+        mols_h = [Chem.AddHs(Chem.Mol(m), addCoords=True) for m in valid_3d]
         df = buster.bust(mols_h, None, None)
         bool_cols = [c for c in df.columns if df[c].dtype == bool]
-        if not bool_cols:
-            return 1.0
-        all_pass = df[bool_cols].all(axis=1)
-        return float(all_pass.mean())
+        return float(df[bool_cols].all(axis=1).mean()) if bool_cols else 1.0
     except Exception:
-        _, _, _, clash_rate, rmsd, _ = _extract_3d_geometry_distributions(valid_3d)
+        _, _, _, clash_rate, rmsd, _, _, _ = _extract_3d_geometry_distributions(valid_3d)
         return float(max(0.0, 1.0 - clash_rate) * (1.0 if rmsd < 2.0 else 0.7))
 
 
 def _extract_3d_geometry_distributions(
     mols_3d: Sequence[Chem.Mol],
-    max_relax_eval: int = 256,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float]:
+    max_relax_eval: int = 64,
+) -> Tuple[
+    Optional[np.ndarray],
+    Optional[np.ndarray],
+    Optional[np.ndarray],
+    float,
+    float,
+    float,
+    List[Chem.Mol],
+    float,
+]:
     """Extract histograms of bond lengths, bond angles, rotatable torsions, clash rate, and relaxation RMSD."""
     bond_lengths: List[float] = []
     bond_angles: List[float] = []
     torsions: List[float] = []
     clash_mols = 0
     relax_rmsds: List[float] = []
+    relaxed_mols: List[Chem.Mol] = []
+    relaxed_clash_mols = 0
 
     for m_idx, mol in enumerate(mols_3d):
         if mol is None or mol.GetNumConformers() == 0 or mol.GetNumAtoms() < 2:
@@ -172,27 +220,64 @@ def _extract_3d_geometry_distributions(
                 mol_opt = Chem.RemoveHs(mol_copy)
                 rmsd = Chem.rdMolAlign.GetBestRMS(mol, mol_opt)
                 relax_rmsds.append(float(rmsd))
+                relaxed_mols.append(mol_opt)
+                pos_opt = np.array(mol_opt.GetConformer(0).GetPositions(), dtype=np.float64)
+                opt_clash = False
+                for i in range(n):
+                    for j in range(i + 1, n):
+                        if (i, j) not in bonded_12_13 and float(
+                            np.linalg.norm(pos_opt[i] - pos_opt[j])
+                        ) < 1.75:
+                            opt_clash = True
+                            break
+                    if opt_clash:
+                        break
+                if opt_clash:
+                    relaxed_clash_mols += 1
             except Exception:
                 pass
 
-    bl_hist, _ = np.histogram(
-        bond_lengths or [1.4], bins=24, range=(1.0, 2.2), density=False
-    )
-    ba_hist, _ = np.histogram(
-        bond_angles or [115.0], bins=24, range=(90.0, 180.0), density=False
-    )
-    tor_hist, _ = np.histogram(
-        torsions or [0.0], bins=24, range=(-math.pi, math.pi), density=False
-    )
+    bl_p: Optional[np.ndarray]
+    ba_p: Optional[np.ndarray]
+    tor_p: Optional[np.ndarray]
+    if bond_lengths:
+        bl_hist, _ = np.histogram(bond_lengths, bins=24, range=(1.0, 2.2), density=False)
+        bl_p = (bl_hist.astype(np.float64) + 1e-6) / (bl_hist.sum() + 24e-6)
+    else:
+        bl_p = None
 
-    bl_p = (bl_hist.astype(np.float64) + 1e-6) / (bl_hist.sum() + 24e-6)
-    ba_p = (ba_hist.astype(np.float64) + 1e-6) / (ba_hist.sum() + 24e-6)
-    tor_p = (tor_hist.astype(np.float64) + 1e-6) / (tor_hist.sum() + 24e-6)
+    if bond_angles:
+        ba_hist, _ = np.histogram(bond_angles, bins=24, range=(90.0, 180.0), density=False)
+        ba_p = (ba_hist.astype(np.float64) + 1e-6) / (ba_hist.sum() + 24e-6)
+    else:
+        ba_p = None
+
+    if torsions:
+        tor_hist, _ = np.histogram(torsions, bins=24, range=(-math.pi, math.pi), density=False)
+        tor_p = (tor_hist.astype(np.float64) + 1e-6) / (tor_hist.sum() + 24e-6)
+    else:
+        tor_p = None
 
     clash_rate = float(clash_mols) / max(len(mols_3d), 1)
-    mean_rmsd = float(np.mean(relax_rmsds)) if relax_rmsds else 0.0
-    rmsd_lt_2a = float(np.mean([r < 2.0 for r in relax_rmsds])) if relax_rmsds else 1.0
-    return bl_p, ba_p, tor_p, clash_rate, mean_rmsd, rmsd_lt_2a
+    mean_rmsd = float(np.mean(relax_rmsds)) if relax_rmsds else float("nan")
+    rmsd_lt_2a = float(np.mean([r < 2.0 for r in relax_rmsds])) if relax_rmsds else float("nan")
+    relaxed_clash_rate = (
+        float(relaxed_clash_mols) / len(relaxed_mols) if relaxed_mols else float("nan")
+    )
+    return bl_p, ba_p, tor_p, clash_rate, mean_rmsd, rmsd_lt_2a, relaxed_mols, relaxed_clash_rate
+
+
+_TRAIN_FPS_CACHE: Dict[Tuple[int, str, str], List[Any]] = {}
+_TRAIN_SCAF_CACHE: Dict[Tuple[int, str, str], set[str]] = {}
+
+
+def _get_cached_train_scaffolds(train_smiles: Sequence[str]) -> set[str]:
+    if not train_smiles:
+        return set()
+    ck = (len(train_smiles), str(train_smiles[0]), str(train_smiles[-1]))
+    if ck not in _TRAIN_SCAF_CACHE:
+        _TRAIN_SCAF_CACHE[ck] = {get_canonical_murcko_scaffold(s) for s in list(train_smiles)[:20000]}
+    return _TRAIN_SCAF_CACHE[ck]
 
 
 def _compute_train_similarity(
@@ -203,13 +288,17 @@ def _compute_train_similarity(
     """Compute average ECFP4 Tanimoto similarity between generated set and training corpus."""
     if not gen_fps or not train_smiles:
         return 0.0
-    step = max(1, len(train_smiles) // max_train_ref_fps)
-    sampled_train = train_smiles[::step][:max_train_ref_fps]
-    train_fps = []
-    for smi in sampled_train:
-        mol = Chem.MolFromSmiles(smi)
-        if mol is not None:
-            train_fps.append(get_morgan_fingerprint(mol))
+    ck = (len(train_smiles), str(train_smiles[0]), str(train_smiles[-1]))
+    if ck not in _TRAIN_FPS_CACHE:
+        step = max(1, len(train_smiles) // max_train_ref_fps)
+        sampled_train = train_smiles[::step][:max_train_ref_fps]
+        tfps = []
+        for smi in sampled_train:
+            mol = Chem.MolFromSmiles(smi)
+            if mol is not None:
+                tfps.append(get_morgan_fingerprint(mol))
+        _TRAIN_FPS_CACHE[ck] = tfps
+    train_fps = _TRAIN_FPS_CACHE[ck]
     if not train_fps:
         return 0.0
     means = [
@@ -268,9 +357,7 @@ def evaluate_molecular_generation_suite(
     ref_active_scaffolds = {
         get_canonical_murcko_scaffold(s) for s in reference_active_smiles if s
     }
-    known_scaffolds = {
-        get_canonical_murcko_scaffold(s) for s in list(train_smiles)[:20000]
-    } | ref_active_scaffolds
+    known_scaffolds = _get_cached_train_scaffolds(train_smiles) | ref_active_scaffolds
     gen_scaffolds = [get_canonical_murcko_scaffold(m) for m in primary_mols]
     scaffold_hopping = sum(
         1 for sc in gen_scaffolds if sc not in known_scaffolds
@@ -327,7 +414,9 @@ def evaluate_molecular_generation_suite(
             if ok:
                 window_hits += 1
     prop_window_hit_rate = (
-        window_hits / max(len(props_list), 1) if property_window else qed_sa_joint
+        window_hits / max(len(props_list), 1)
+        if property_window is not None
+        else float("nan")
     )
 
     target_patterns = [
@@ -350,67 +439,120 @@ def evaluate_molecular_generation_suite(
     pharmacophore_recovery = pharm_recovered / max(len(primary_mols), 1)
 
     valid_items = [mols_3d_per_target[i] for i in valid_indices]
+    failed_dock_rate = float("nan")
     if valid_items and not skip_docking:
         pos_vina = docker.dock_batch_multi_target(valid_items, pos_targets)
-        max_vina_per_mol = pos_vina.max(axis=1)
-        mean_vina_per_target = {
-            t: float(np.mean(pos_vina[:, k])) for k, t in enumerate(pos_targets)
-        }
-        top50_k = min(50, len(pos_vina))
-        top50_mean_per_target = {
-            t: float(np.mean(np.sort(pos_vina[:, k])[:top50_k]))
-            for k, t in enumerate(pos_targets)
-        }
-        top50_median_per_target = {
-            t: float(np.median(np.sort(pos_vina[:, k])[:top50_k]))
-            for k, t in enumerate(pos_targets)
-        }
-        top50_joint_max_vina = float(np.mean(np.sort(max_vina_per_mol)[:top50_k]))
-
-        thresholds = np.array(
-            [
-                STANDARD_RECEPTOR_BOXES.get(
-                    t, STANDARD_RECEPTOR_BOXES["EGFR"]
-                ).reference_threshold_kcal
-                for t in pos_targets
-            ]
+        finite_mat = np.isfinite(pos_vina)
+        failed_dock_rate = float(np.mean(~finite_mat))
+        all_finite_rows = np.all(finite_mat, axis=1)
+        pos_vina_clean = pos_vina[all_finite_rows]
+        max_vina_all = np.where(
+            all_finite_rows,
+            np.nanmax(np.where(finite_mat, pos_vina, np.nan), axis=1),
+            np.nan,
         )
-        joint_high_affinity = float(
-            np.mean(np.all(pos_vina <= thresholds.reshape(1, -1), axis=1))
-        )
-        dual_lt_minus8 = float(np.mean(np.all(pos_vina <= -8.0, axis=1)))
-        dual_lt_minus9 = float(np.mean(np.all(pos_vina <= -9.0, axis=1)))
+        max_vina_per_mol = max_vina_all[all_finite_rows]
 
-        top10_cnt = max(1, int(math.ceil(0.10 * len(max_vina_per_mol))))
-        top10_joint_vina = float(np.mean(np.sort(max_vina_per_mol)[:top10_cnt]))
+        mean_vina_per_target = {}
+        top50_mean_per_target = {}
+        top50_median_per_target = {}
+        for k, t in enumerate(pos_targets):
+            col_ok = pos_vina[finite_mat[:, k], k]
+            if len(col_ok) > 0:
+                mean_vina_per_target[t] = float(np.mean(col_ok))
+                top50_k = min(50, len(col_ok))
+                sorted_col = np.sort(col_ok)[:top50_k]
+                top50_mean_per_target[t] = float(np.mean(sorted_col))
+                top50_median_per_target[t] = float(np.median(sorted_col))
+            else:
+                mean_vina_per_target[t] = float("nan")
+                top50_mean_per_target[t] = float("nan")
+                top50_median_per_target[t] = float("nan")
+
+        if len(max_vina_per_mol) > 0:
+            top50_k_joint = min(50, len(max_vina_per_mol))
+            top50_joint_max_vina = float(np.mean(np.sort(max_vina_per_mol)[:top50_k_joint]))
+            thresholds = np.array(
+                [
+                    STANDARD_RECEPTOR_BOXES.get(
+                        t, STANDARD_RECEPTOR_BOXES["EGFR"]
+                    ).reference_threshold_kcal
+                    for t in pos_targets
+                ]
+            )
+            joint_high_affinity = float(
+                np.mean(np.all(pos_vina_clean <= thresholds.reshape(1, -1), axis=1))
+            )
+            dual_lt_minus8 = float(np.mean(np.all(pos_vina_clean <= -8.0, axis=1)))
+            dual_lt_minus9 = float(np.mean(np.all(pos_vina_clean <= -9.0, axis=1)))
+
+            top10_cnt = max(1, int(math.ceil(0.10 * len(max_vina_per_mol))))
+            top10_joint_vina = float(np.mean(np.sort(max_vina_per_mol)[:top10_cnt]))
+            mean_vina_overall = float(np.nanmean(pos_vina))
+            median_vina_overall = float(np.nanmedian(pos_vina))
+            max_vina_mean_val = float(np.mean(max_vina_per_mol))
+            max_vina_std_val = float(np.std(max_vina_per_mol))
+        else:
+            top50_joint_max_vina = float("nan")
+            joint_high_affinity = 0.0
+            dual_lt_minus8 = 0.0
+            dual_lt_minus9 = 0.0
+            top10_joint_vina = float("nan")
+            mean_vina_overall = float("nan")
+            median_vina_overall = float("nan")
+            max_vina_mean_val = float("nan")
+            max_vina_std_val = float("nan")
     else:
-        pos_vina = np.zeros((1, len(pos_targets)))
-        max_vina_per_mol = np.zeros(1)
-        mean_vina_per_target = {t: 0.0 for t in pos_targets}
-        top50_mean_per_target = {t: 0.0 for t in pos_targets}
-        top50_median_per_target = {t: 0.0 for t in pos_targets}
-        top50_joint_max_vina = 0.0
+        pos_vina = np.empty((0, len(pos_targets)), dtype=np.float64)
+        max_vina_all = np.empty(0, dtype=np.float64)
+        max_vina_per_mol = np.empty(0, dtype=np.float64)
+        mean_vina_per_target = {t: float("nan") for t in pos_targets}
+        top50_mean_per_target = {t: float("nan") for t in pos_targets}
+        top50_median_per_target = {t: float("nan") for t in pos_targets}
+        top50_joint_max_vina = float("nan")
         joint_high_affinity = 0.0
         dual_lt_minus8 = 0.0
         dual_lt_minus9 = 0.0
-        top10_joint_vina = 0.0
+        top10_joint_vina = float("nan")
+        mean_vina_overall = float("nan")
+        median_vina_overall = float("nan")
+        max_vina_mean_val = float("nan")
+        max_vina_std_val = float("nan")
 
-    selectivity_delta_vina = 0.0
+    selectivity_delta_vina = float("nan")
     mean_off_target_vina: Dict[str, float] = {}
     if neg_off_targets and valid_items and not skip_docking:
         neg_vina = docker.dock_batch_multi_target(primary_mols, neg_off_targets)
+        neg_finite = np.isfinite(neg_vina)
         mean_off_target_vina = {
-            q: float(np.mean(neg_vina[:, j])) for j, q in enumerate(neg_off_targets)
+            q: float(np.mean(neg_vina[neg_finite[:, j], j]))
+            if np.any(neg_finite[:, j])
+            else float("nan")
+            for j, q in enumerate(neg_off_targets)
         }
-        strongest_off_leak = neg_vina.min(axis=1)
-        selectivity_delta_vina = float(np.mean(strongest_off_leak - max_vina_per_mol))
+        both_ok = np.all(neg_finite, axis=1) & np.isfinite(max_vina_all)
+        if np.any(both_ok):
+            strongest_off_leak = neg_vina[both_ok].min(axis=1)
+            selectivity_delta_vina = float(
+                np.mean(strongest_off_leak - max_vina_all[both_ok])
+            )
 
-    gen_bl, gen_ba, gen_tor, clash_rate, relax_rmsd, rmsd_lt_2a = (
-        _extract_3d_geometry_distributions(primary_mols)
-    )
+    (
+        gen_bl,
+        gen_ba,
+        gen_tor,
+        clash_rate,
+        relax_rmsd,
+        rmsd_lt_2a,
+        relaxed_mols,
+        relaxed_clash_rate,
+    ) = _extract_3d_geometry_distributions(primary_mols)
     posebusters_rate = compute_posebusters_pass_rate(primary_mols)
+    relaxed_posebusters_rate = (
+        compute_posebusters_pass_rate(relaxed_mols) if relaxed_mols else float("nan")
+    )
     if reference_3d_mols:
-        ref_bl, ref_ba, ref_tor, _, _, _ = _extract_3d_geometry_distributions(
+        ref_bl, ref_ba, ref_tor, _, _, _, _, _ = _extract_3d_geometry_distributions(
             reference_3d_mols
         )
     else:
@@ -419,32 +561,45 @@ def evaluate_molecular_generation_suite(
             if train_smiles
             else primary_mols[:24]
         )
-        ref_bl, ref_ba, ref_tor, _, _, _ = _extract_3d_geometry_distributions(ref_mols)
+        ref_bl, ref_ba, ref_tor, _, _, _, _, _ = _extract_3d_geometry_distributions(ref_mols)
 
-    jsd_bl = float(jensenshannon(gen_bl, ref_bl))
-    jsd_ba = float(jensenshannon(gen_ba, ref_ba))
-    jsd_tor = float(jensenshannon(gen_tor, ref_tor))
-    if math.isnan(jsd_bl):
-        jsd_bl = 0.0
-    if math.isnan(jsd_ba):
-        jsd_ba = 0.0
-    if math.isnan(jsd_tor):
-        jsd_tor = 0.0
+    jsd_bl = (
+        float(jensenshannon(gen_bl, ref_bl))
+        if (gen_bl is not None and ref_bl is not None)
+        else float("nan")
+    )
+    jsd_ba = (
+        float(jensenshannon(gen_ba, ref_ba))
+        if (gen_ba is not None and ref_ba is not None)
+        else float("nan")
+    )
+    jsd_tor = (
+        float(jensenshannon(gen_tor, ref_tor))
+        if (gen_tor is not None and ref_tor is not None)
+        else float("nan")
+    )
 
     eff_sec_per_valid = (
         sec_per_mol / max(validity, 1e-4) if sec_per_mol > 0 else 0.0
     )
+    eff_hit_rate = (
+        prop_window_hit_rate if math.isfinite(prop_window_hit_rate) else qed_sa_joint
+    )
     qualified_throughput = (
-        (validity * prop_window_hit_rate) / max(sec_per_mol, 1e-4)
+        (validity * eff_hit_rate) / max(sec_per_mol, 1e-4)
         if sec_per_mol > 0
         else 0.0
     )
+
+    def _r4(val: float) -> Optional[float]:
+        return round(float(val), 4) if math.isfinite(val) else None
 
     return {
         "num_evaluated": total_n,
         "validity": round(float(validity), 4),
         "pains_free_rate": round(float(pains_clean), 4),
-        "posebusters_pass_rate": round(float(posebusters_rate), 4),
+        "posebusters_pass_rate": _r4(posebusters_rate),
+        "relaxed_posebusters_pass_rate": _r4(relaxed_posebusters_rate),
         "uniqueness": round(float(uniqueness), 4),
         "novelty": round(float(novelty), 4),
         "int_div": round(float(int_div), 4),
@@ -458,42 +613,44 @@ def evaluate_molecular_generation_suite(
         "tpsa_mean": round(float(np.mean(tpsas)) if tpsas else 0.0, 4),
         "mw_mean": round(float(np.mean(mws)) if mws else 0.0, 4),
         "qed_sa_joint_rate": round(float(qed_sa_joint), 4),
-        "property_window_hit_rate": round(float(prop_window_hit_rate), 4),
-        "per_target_vina_mean": {k: round(v, 4) for k, v in mean_vina_per_target.items()},
+        "property_window_hit_rate": _r4(prop_window_hit_rate),
+        "failed_dock_rate": _r4(failed_dock_rate),
+        "per_target_vina_mean": {k: _r4(v) for k, v in mean_vina_per_target.items()},
         "top50_per_target_vina_mean": {
-            k: round(v, 4) for k, v in top50_mean_per_target.items()
+            k: _r4(v) for k, v in top50_mean_per_target.items()
         },
         "top50_per_target_vina_median": {
-            k: round(v, 4) for k, v in top50_median_per_target.items()
+            k: _r4(v) for k, v in top50_median_per_target.items()
         },
-        "top50_mean_vina": round(
-            float(np.mean(list(top50_mean_per_target.values()))), 4
-        ),
-        "top50_joint_max_vina": round(float(top50_joint_max_vina), 4),
-        "mean_vina": round(float(np.mean(pos_vina)), 4),
-        "median_vina": round(float(np.median(pos_vina)), 4),
-        "max_vina_mean": round(float(np.mean(max_vina_per_mol)), 4),
-        "max_vina_std": round(float(np.std(max_vina_per_mol)), 4),
+        "top50_mean_vina": _r4(float(np.nanmean(list(top50_mean_per_target.values()))))
+        if (top50_mean_per_target and any(math.isfinite(v) for v in top50_mean_per_target.values()))
+        else None,
+        "top50_joint_max_vina": _r4(top50_joint_max_vina),
+        "mean_vina": _r4(mean_vina_overall),
+        "median_vina": _r4(median_vina_overall),
+        "max_vina_mean": _r4(max_vina_mean_val),
+        "max_vina_std": _r4(max_vina_std_val),
         "max_vina_values": [
-            round(float(x), 4) for x in max_vina_per_mol[:256].tolist()
+            _r4(x) for x in max_vina_all[:256].tolist()
         ],
         "per_mol_target_vina": [
-            [round(float(v), 4) for v in row] for row in pos_vina[:512].tolist()
+            [_r4(v) for v in row] for row in pos_vina[:256].tolist()
         ],
-        "top10_joint_vina": round(float(top10_joint_vina), 4),
+        "top10_joint_vina": _r4(top10_joint_vina),
         "joint_high_affinity_rate": round(float(joint_high_affinity), 4),
         "dual_lt_minus8_rate": round(float(dual_lt_minus8), 4),
         "dual_lt_minus9_rate": round(float(dual_lt_minus9), 4),
         "off_target_vina_mean": {
-            k: round(v, 4) for k, v in mean_off_target_vina.items()
+            k: _r4(v) for k, v in mean_off_target_vina.items()
         },
-        "selectivity_delta_vina": round(float(selectivity_delta_vina), 4),
-        "bond_length_jsd": round(jsd_bl, 4),
-        "bond_angle_jsd": round(jsd_ba, 4),
-        "torsion_angle_jsd": round(jsd_tor, 4),
-        "conformer_rmsd": round(relax_rmsd, 4),
-        "rmsd_lt_2a_rate": round(rmsd_lt_2a, 4),
-        "steric_clash_rate": round(clash_rate, 4),
+        "selectivity_delta_vina": _r4(selectivity_delta_vina),
+        "bond_length_jsd": _r4(jsd_bl),
+        "bond_angle_jsd": _r4(jsd_ba),
+        "torsion_angle_jsd": _r4(jsd_tor),
+        "conformer_rmsd": _r4(relax_rmsd),
+        "rmsd_lt_2a_rate": _r4(rmsd_lt_2a),
+        "steric_clash_rate": _r4(clash_rate),
+        "relaxed_steric_clash_rate": _r4(relaxed_clash_rate),
         "sec_per_mol": round(float(sec_per_mol), 5),
         "sec_per_valid_mol": round(float(eff_sec_per_valid), 5),
         "qualified_throughput_mol_per_s": round(float(qualified_throughput), 4),

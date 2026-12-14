@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import List, Literal, Optional, Sequence
+from typing import List, Literal, Optional, Sequence, Tuple
 
 import torch
 from rdkit import Chem
@@ -40,6 +40,7 @@ class SampledMoleculesBatch:
     validity_rate: float
     elapsed_sec: float
     sec_per_mol: float
+    effective_unmask_steps: int = 0
 
 
 class ComposableCFGSampler:
@@ -80,6 +81,9 @@ class ComposableCFGSampler:
         temperature: float = 0.75,
         use_target_cache: bool = True,
         reconstruct_3d: bool = True,
+        unmask_strategy: Literal["random", "confidence"] = "random",
+        remask_ratio: float = 0.0,
+        remask_t_range: Tuple[float, float] = (0.2, 0.6),
         seed: Optional[int] = None,
     ) -> SampledMoleculesBatch:
         """Generate multi-target 3D small molecules with Compositional CFG."""
@@ -201,6 +205,7 @@ class ComposableCFGSampler:
                     )
 
         timesteps = self.scheduler.get_sampling_timesteps(num_steps, device=device)
+        effective_unmask_steps = 0
 
         for step_idx in range(num_steps):
             t_curr = timesteps[step_idx].expand(bsz)
@@ -313,6 +318,13 @@ class ComposableCFGSampler:
                     guided_v = guided_v - w_neg_each * (v_q - v_null_mean)
 
             is_final = step_idx == (num_steps - 1)
+            t_low, t_high = float(remask_t_range[0]), float(remask_t_range[1])
+            eff_remask = (
+                remask_ratio
+                if (t_low <= float(t_curr[0].item()) <= t_high and not is_final)
+                else 0.0
+            )
+            prev_masked = int((z_t == self.tokenizer.MASK_ID).sum().item())
             z_t = self.mdlm.reverse_step(
                 z_t=z_t,
                 guided_logits=guided_logits,
@@ -322,7 +334,12 @@ class ComposableCFGSampler:
                 temperature=temperature,
                 generator=gen,
                 seq_lengths=eff_lens,
+                unmask_strategy=unmask_strategy,
+                remask_ratio=eff_remask,
             )
+            curr_masked = int((z_t == self.tokenizer.MASK_ID).sum().item())
+            if curr_masked < prev_masked:
+                effective_unmask_steps += 1
             tau_t = self.torus_fm.reverse_euler_step(
                 tau_t=tau_t,
                 guided_velocity=guided_v,
@@ -380,4 +397,5 @@ class ComposableCFGSampler:
             validity_rate=float(valid_count) / max(bsz, 1),
             elapsed_sec=elapsed,
             sec_per_mol=elapsed / max(bsz, 1),
+            effective_unmask_steps=effective_unmask_steps,
         )

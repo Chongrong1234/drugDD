@@ -23,12 +23,16 @@ class AbsorbingMDLM:
         self,
         tokenizer: TopologyTokenizer,
         valence_masker: Optional[ValenceGrammarMasker] = None,
+        loss_weight_min: float = 0.2,
+        loss_weight_max: float = 5.0,
     ) -> None:
         self.tokenizer = tokenizer
         self.masker = valence_masker or ValenceGrammarMasker(tokenizer)
         self.mask_id = tokenizer.MASK_ID
         self.bos_id = tokenizer.BOS_ID
         self.pad_id = tokenizer.PAD_ID
+        self.loss_weight_min = float(loss_weight_min)
+        self.loss_weight_max = float(loss_weight_max)
 
     def q_sample(
         self,
@@ -103,7 +107,9 @@ class AbsorbingMDLM:
         )
 
         is_masked = (z_t == self.mask_id).to(per_tok_ce.dtype)
-        weight = (-dalpha_topo_dt / (1.0 - alpha_topo).clamp_min(0.05)).clamp(0.2, 5.0)
+        weight = (-dalpha_topo_dt / (1.0 - alpha_topo).clamp_min(0.05)).clamp(
+            self.loss_weight_min, self.loss_weight_max
+        )
         weighted = per_tok_ce * is_masked * weight.unsqueeze(-1)
         denom = is_masked.sum().clamp_min(1.0)
         return weighted.sum() / denom
@@ -118,8 +124,17 @@ class AbsorbingMDLM:
         temperature: float = 0.85,
         generator: Optional[torch.Generator] = None,
         seq_lengths: Optional[Tensor] = None,
+        unmask_strategy: str = "random",
+        remask_ratio: float = 0.0,
     ) -> Tensor:
-        """Perform one length-conditioned MDLM reverse unmasking step from ``t`` to ``s < t``."""
+        """Perform one length-conditioned MDLM reverse unmasking step from ``t`` to ``s < t``.
+
+        Supports:
+        - ``unmask_strategy="random"``: exact ancestral independent unmasking (default).
+        - ``unmask_strategy="confidence"``: MaskGIT/ReMDM confidence-ranked top-k unmasking.
+        - ``remask_ratio > 0``: optional iterative ReMDM remasking of lowest-confidence
+          placed chemical tokens on intermediate steps.
+        """
         valid_logits = self.masker.apply_logit_mask(guided_logits, seq_lengths=seq_lengths)
         bsz, seq_len, vocab_size = valid_logits.shape
 
@@ -141,8 +156,54 @@ class AbsorbingMDLM:
             probs_z0.view(-1, vocab_size), num_samples=1, generator=generator
         ).view(bsz, seq_len)
 
-        u = torch.rand(
-            (bsz, seq_len), generator=generator, device=z_t.device, dtype=p_unmask.dtype
-        )
-        unmask_now = (z_t == self.mask_id) & (u < p_unmask)
-        return torch.where(unmask_now, sampled_z0, z_t)
+        if unmask_strategy == "confidence":
+            tok_conf = probs_z0.gather(-1, sampled_z0.unsqueeze(-1)).squeeze(-1)
+            unmask_now = torch.zeros((bsz, seq_len), dtype=torch.bool, device=z_t.device)
+            for b in range(bsz):
+                masked_idx = torch.nonzero(z_t[b] == self.mask_id, as_tuple=False).squeeze(-1)
+                n_masked = int(masked_idx.numel())
+                if n_masked == 0:
+                    continue
+                k_unmask = int(round(float(p_unmask[b, 0].item()) * n_masked))
+                k_unmask = max(0, min(n_masked, k_unmask))
+                if k_unmask > 0:
+                    scores = tok_conf[b, masked_idx]
+                    top_local = torch.topk(scores, k=k_unmask, largest=True).indices
+                    unmask_now[b, masked_idx[top_local]] = True
+        elif unmask_strategy == "random":
+            u = torch.rand(
+                (bsz, seq_len), generator=generator, device=z_t.device, dtype=p_unmask.dtype
+            )
+            unmask_now = (z_t == self.mask_id) & (u < p_unmask)
+        else:
+            raise ValueError(
+                f"Unsupported unmask_strategy={unmask_strategy!r}; expected 'random' or 'confidence'."
+            )
+
+        z_next = torch.where(unmask_now, sampled_z0, z_t)
+
+        if remask_ratio > 0.0:
+            eff_lens = (
+                seq_lengths.to(z_t.device)
+                if seq_lengths is not None
+                else self.tokenizer.extract_effective_lengths(z_next)
+            )
+            pos_grid = torch.arange(seq_len, device=z_t.device).unsqueeze(0).expand(bsz, seq_len)
+            placed_chem = (
+                (pos_grid >= 1)
+                & (pos_grid <= eff_lens.unsqueeze(1))
+                & (z_next != self.mask_id)
+            )
+            placed_conf = probs_z0.gather(-1, z_next.clamp_min(0).unsqueeze(-1)).squeeze(-1)
+            for b in range(bsz):
+                placed_idx = torch.nonzero(placed_chem[b], as_tuple=False).squeeze(-1)
+                n_placed = int(placed_idx.numel())
+                k_remask = int(round(float(remask_ratio) * n_placed))
+                if k_remask > 0 and n_placed > 1:
+                    k_remask = min(k_remask, n_placed - 1)
+                    low_local = torch.topk(
+                        placed_conf[b, placed_idx], k=k_remask, largest=False
+                    ).indices
+                    z_next[b, placed_idx[low_local]] = self.mask_id
+
+        return z_next

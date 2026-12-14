@@ -63,6 +63,7 @@ lamdiff-train = "lamdiff.cli.train:main"
 lamdiff-bench-speed = "lamdiff.cli.benchmark_speed:main"
 lamdiff-artifacts = "lamdiff.cli.generate_artifacts:main"
 lamdiff-experiment = "lamdiff.cli.run_experiment:main"
+lamdiff-diagnose = "lamdiff.cli.run_diagnostics:main"
 lamdiff-fetch-zenodo = "lamdiff.data.zenodo_fetcher:main"
 
 [tool.setuptools.packages.find]

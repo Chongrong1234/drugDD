@@ -93,7 +93,9 @@ def build_trained_lamdiff_bundle(
     t2.ema.apply_shadow(model)
 
     if include_stage3_dpo:
-        dpo_ds = build_offline_dpo_pairs(ds, num_pairs=24, seed=seed)
+        dpo_ds = build_offline_dpo_pairs(
+            ds, num_pairs=24, seed=seed, allow_synthetic_mock=True
+        )
         dpo_loader = DataLoader(dpo_ds, batch_size=8, shuffle=True)
         t3 = DiffusionDPOTrainer(
             policy_model=model,

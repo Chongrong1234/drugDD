@@ -102,7 +102,7 @@ def test_three_stage_training_pipeline_and_ema_logs(tmp_path: Path) -> None:
 
     load_model_checkpoint(fresh_model, s2_ckpt / "best.pt", prefer_ema=True)
 
-    dpo_ds = build_offline_dpo_pairs(dataset, num_pairs=16)
+    dpo_ds = build_offline_dpo_pairs(dataset, num_pairs=16, allow_synthetic_mock=True)
     dpo_loader = DataLoader(dpo_ds, batch_size=8, shuffle=False)
     s3_log = tmp_path / "logs" / "s3"
     s3_ckpt = tmp_path / "ckpts" / "s3"

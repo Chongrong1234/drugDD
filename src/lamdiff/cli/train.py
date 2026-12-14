@@ -97,6 +97,7 @@ def run_all_three_stages(
         num_pairs=int(cfg3.data.num_mock_pairs),
         eta_qed=float(cfg3.dpo.eta_qed),
         eta_sa=float(cfg3.dpo.eta_sa),
+        allow_synthetic_mock=True,
     )
     dpo_loader = DataLoader(dpo_pairs, batch_size=int(cfg3.data.batch_size), shuffle=True)
     trainer3 = DiffusionDPOTrainer(

@@ -52,7 +52,7 @@ OFFICIAL_RECEPTOR_PDB_MAP: Dict[str, str] = {
     "P03366": "2HS1",
     "P03472": "2QWH",
     "P04150": "1NHZ",
-    "P05023": "7E1Z",
+    "P05023": "4HYT",
     "P05177": "2HI4",
     "P07550": "4LDO",
     "P07900": "3QDD",
@@ -111,7 +111,7 @@ EXPLICIT_VERIFIED_POCKET_CENTERS: Dict[str, Tuple[float, float, float]] = {
 IGNORE_SOLVENT_RESNAMES = {
     "HOH", "WAT", "DOD", "SO4", "PO4", "GOL", "EDO", "PEG", "PGE", "ACT", "ACE",
     "CL", "NA", "K", "IOD", "DMS", "BME", "TRS", "MES", "NAG", "NDG", "MAN", "BMA",
-    "FUC", "GAL", "SIA", "CIT", "MPD", "FMT", "NO3", "SCN", "2PE", "P6G", "1PE",
+    "FUC", "GAL", "SIA", "CIT", "MPD", "FMT", "NO3", "SCN", "2PE", "P6G", "1PE", "CLR", "Y01", "OLC", "OLA", "PLM", "PC1", "3PE", "POV", "LMT", "HEZ", "CHS", "BOG", "CDL", "PAM", "MYR", "STE",
 }
 
 CATALYTIC_METALS = {"ZN", "MG", "MN", "FE", "CA"}
@@ -405,48 +405,59 @@ def download_and_prepare_receptor(
 
 
 def convert_rdkit_mol_to_ligand_pdbqt(mol: Chem.Mol) -> Optional[str]:
-    """Convert a 3D RDKit ``Mol`` into a torsion-tree ligand PDBQT string via Meeko or OpenBabel."""
-    if mol is None or mol.GetNumHeavyAtoms() < 2:
+    """Convert a sanitized 3D RDKit Mol into a verified torsion-tree ligand PDBQT string via Meeko."""
+    if mol is None or mol.GetNumHeavyAtoms() < 3 or mol.GetNumHeavyAtoms() > 85:
         return None
     try:
         import meeko
+        from rdkit.Chem import Descriptors
 
         work = Chem.Mol(mol)
         Chem.SanitizeMol(work)
+        if Descriptors.NumRadicalElectrons(work) > 0:
+            return None
+        frags = Chem.GetMolFrags(work, asMols=True, sanitizeFrags=True)
+        if len(frags) > 1:
+            work = max(frags, key=lambda m: m.GetNumHeavyAtoms())
+            if work.GetNumHeavyAtoms() < 3:
+                return None
+
         if work.GetNumConformers() == 0:
             work_h = Chem.AddHs(work)
-            AllChem.EmbedMolecule(work_h, AllChem.ETKDGv3())
+            if AllChem.EmbedMolecule(work_h, AllChem.ETKDGv3()) != 0:
+                return None
         else:
+            pos = np.asarray(work.GetConformer(0).GetPositions(), dtype=np.float64)
+            if not np.all(np.isfinite(pos)) or np.max(np.abs(pos)) > 900.0:
+                return None
             work_h = Chem.AddHs(work, addCoords=True)
+            pos_h = np.asarray(work_h.GetConformer(0).GetPositions(), dtype=np.float64)
+            if not np.all(np.isfinite(pos_h)):
+                work_h = Chem.AddHs(Chem.RemoveHs(work))
+                if AllChem.EmbedMolecule(work_h, AllChem.ETKDGv3()) != 0:
+                    return None
 
         prep = meeko.MoleculePreparation()
         setups = prep.prepare(work_h)
         if setups:
             pdbqt_str, is_ok, _ = meeko.PDBQTWriterLegacy.write_string(setups[0])
-            if is_ok and pdbqt_str.strip():
-                return pdbqt_str
+            if is_ok and pdbqt_str and "ROOT" in pdbqt_str and "ENDROOT" in pdbqt_str:
+                lines = pdbqt_str.splitlines()
+                n_br = sum(1 for l in lines if l.startswith("BRANCH "))
+                n_ebr = sum(1 for l in lines if l.startswith("ENDBRANCH "))
+                n_root_atoms = 0
+                in_root = False
+                for l in lines:
+                    if l.startswith("ROOT"):
+                        in_root = True
+                    elif l.startswith("ENDROOT"):
+                        in_root = False
+                    elif in_root and l.startswith(("ATOM  ", "HETATM")):
+                        n_root_atoms += 1
+                if n_br == n_ebr and n_root_atoms >= 1:
+                    return pdbqt_str
     except Exception:
-        pass
-
-    try:
-        from openbabel import openbabel as ob
-
-        ob.obErrorLog.SetOutputLevel(0)
-        work = Chem.Mol(mol)
-        if work.GetNumConformers() == 0:
-            work = Chem.AddHs(work)
-            AllChem.EmbedMolecule(work, AllChem.ETKDGv3())
-        mol_block = Chem.MolToMolBlock(work)
-        conv = ob.OBConversion()
-        if conv.SetInAndOutFormats("mol", "pdbqt"):
-            ob_mol = ob.OBMol()
-            if conv.ReadString(ob_mol, mol_block):
-                ob_mol.AddHydrogens(False, True, 7.4)
-                out_str = conv.WriteString(ob_mol)
-                if out_str and "ATOM" in out_str:
-                    return out_str
-    except Exception:
-        pass
+        return None
     return None
 
 
@@ -483,6 +494,9 @@ def _init_parallel_vina_worker(
     return_pose_distances: bool,
 ) -> None:
     global _VINA_WORKER_OBJ, _VINA_WORKER_REF_CENTER, _VINA_WORKER_EXHAUST, _VINA_WORKER_RET_DIST
+    os.environ['OMP_NUM_THREADS'] = '1'
+    os.environ['OPENBLAS_NUM_THREADS'] = '1'
+    os.environ['MKL_NUM_THREADS'] = '1'
     from vina import Vina
 
     v = Vina(sf_name="vina", cpu=1, verbosity=0)
@@ -494,12 +508,16 @@ def _init_parallel_vina_worker(
     _VINA_WORKER_RET_DIST = return_pose_distances
 
 
-def _dock_single_pdbqt_worker(lig_pdbqt: Optional[str]) -> Tuple[Optional[float], float]:
-    if not lig_pdbqt or _VINA_WORKER_OBJ is None:
+def _dock_single_mol_bytes_worker(mol_bytes: Optional[bytes]) -> Tuple[Optional[float], float]:
+    if not mol_bytes or _VINA_WORKER_OBJ is None:
         return (None, 99.0)
     try:
+        mol = Chem.Mol(mol_bytes)
+        lig_pdbqt = convert_rdkit_mol_to_ligand_pdbqt(mol)
+        if not lig_pdbqt:
+            return (None, 99.0)
         _VINA_WORKER_OBJ.set_ligand_from_string(lig_pdbqt)
-        _VINA_WORKER_OBJ.dock(exhaustiveness=_VINA_WORKER_EXHAUST, n_poses=1)
+        _VINA_WORKER_OBJ.dock(exhaustiveness=_VINA_WORKER_EXHAUST, n_poses=1, max_evals=50000)
         energies = _VINA_WORKER_OBJ.energies(n_poses=1)
         if energies is not None and len(energies) > 0:
             val = round(max(-16.0, min(0.0, float(energies[0][0]))), 4)
@@ -576,11 +594,10 @@ class CachedRealVinaEngine:
     ) -> List[Optional[float]] | Tuple[List[Optional[float]], List[float]]:
         """Dock a batch of 3D molecules against a crystal target pocket using AutoDock Vina 1.2.7."""
         resolved_pdb = pdb_id or resolve_pdb_id_for_target(target_name)
-        lig_pdbqts: List[Optional[str]] = [
-            convert_rdkit_mol_to_ligand_pdbqt(m) if m is not None else None for m in mols
-        ]
-
-        if len(mols) >= 16 and self.cpu_threads >= 4:
+        if len(mols) >= 8 and self.cpu_threads >= 4:
+            mol_payloads: List[Optional[bytes]] = [
+                m.ToBinary(Chem.PropertyPickleOptions.AllProps) if m is not None else None for m in mols
+            ]
             pdbqt_path, ref_center = download_and_prepare_receptor(
                 target_name=target_name,
                 pdb_id=resolved_pdb,
@@ -600,9 +617,9 @@ class CachedRealVinaEngine:
                     return_pose_distances,
                 ),
             ) as pool:
-                chunk = max(1, len(lig_pdbqts) // (n_workers * 2))
+                chunk = max(1, len(mol_payloads) // (n_workers * 2))
                 results = list(
-                    pool.imap(_dock_single_pdbqt_worker, lig_pdbqts, chunksize=chunk)
+                    pool.imap(_dock_single_mol_bytes_worker, mol_payloads, chunksize=chunk)
                 )
             scores = [r[0] for r in results]
             pose_dists = [r[1] for r in results]
@@ -610,6 +627,7 @@ class CachedRealVinaEngine:
                 return scores, pose_dists
             return scores
 
+        lig_pdbqts: List[Optional[str]] = [convert_rdkit_mol_to_ligand_pdbqt(m) if m is not None else None for m in mols]
         v, ref_center = self._get_or_init_target_vina(
             target_name, resolved_pdb, fallback_center, box_size
         )
@@ -625,7 +643,7 @@ class CachedRealVinaEngine:
                 continue
             try:
                 v.set_ligand_from_string(lig_pdbqt)
-                v.dock(exhaustiveness=self.exhaustiveness, n_poses=1)
+                v.dock(exhaustiveness=self.exhaustiveness, n_poses=1, max_evals=50000)
                 energies = v.energies(n_poses=1)
                 if energies is not None and len(energies) > 0:
                     val = float(energies[0][0])

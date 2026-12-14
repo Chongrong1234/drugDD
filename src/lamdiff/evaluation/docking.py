@@ -107,7 +107,7 @@ STANDARD_RECEPTOR_BOXES: Dict[str, ReceptorPocketBox] = {
     "hERG": ReceptorPocketBox(
         target_name="hERG",
         pdb_id="7CN1",
-        center=(145.20, 145.20, 134.50),
+        center=(141.364, 141.427, 164.924),
         size=(20.0, 20.0, 20.0),
         pharmacophore_smarts=("[NX3;H0;!$(NC=O)]", "c1ccccc1", "CCN(C)C"),
         reference_threshold_kcal=-6.8,
@@ -145,6 +145,25 @@ STANDARD_RECEPTOR_BOXES: Dict[str, ReceptorPocketBox] = {
         reference_threshold_kcal=-9.477,
     ),
 }
+
+
+def _assert_pocket_center_consistency() -> None:
+    """Verify STANDARD_RECEPTOR_BOXES centers agree with EXPLICIT_VERIFIED_POCKET_CENTERS."""
+    from lamdiff.evaluation.receptors import EXPLICIT_VERIFIED_POCKET_CENTERS
+
+    for t_name, box in STANDARD_RECEPTOR_BOXES.items():
+        pdb_up = box.pdb_id.upper()
+        if pdb_up in EXPLICIT_VERIFIED_POCKET_CENTERS:
+            exp_c = EXPLICIT_VERIFIED_POCKET_CENTERS[pdb_up]
+            dist = float(np.linalg.norm(np.asarray(box.center) - np.asarray(exp_c)))
+            if dist >= 1e-2:
+                raise RuntimeError(
+                    f"Pocket center mismatch for {t_name} ({pdb_up}): "
+                    f"docking.py={box.center} vs receptors.py={exp_c} (delta={dist:.2f} A)"
+                )
+
+
+_assert_pocket_center_consistency()
 
 
 def compute_3d_strain_penalty(mol: Chem.Mol) -> float:
@@ -349,7 +368,7 @@ class ParallelDockingEvaluator:
                     except ValueError:
                         pass
         return (
-            0.0
+            float("nan")
             if self.strict_real_docking
             else self._score_surrogate_single(mol, target_name)
         )
@@ -363,7 +382,7 @@ class ParallelDockingEvaluator:
         n_mols = len(mols_per_target)
         k_targets = len(target_names)
         scores = np.zeros((n_mols, k_targets), dtype=np.float64)
-        pose_dists = np.full((n_mols, k_targets), 2.5, dtype=np.float64)
+        pose_dists = np.full((n_mols, k_targets), np.nan, dtype=np.float64)
 
         if self._real_vina_engine is not None:
             for k, t_name in enumerate(target_names):
@@ -397,16 +416,18 @@ class ParallelDockingEvaluator:
                     return_pose_distances=True,
                 )
                 for i, val in enumerate(raw_vina):
-                    pose_dists[i, k] = raw_dists[i]
                     if val is not None:
                         scores[i, k] = val
+                        pose_dists[i, k] = raw_dists[i]
                     elif self.strict_real_docking:
                         self.failed_dock_count += 1
-                        scores[i, k] = 0.0
+                        scores[i, k] = float("nan")
+                        pose_dists[i, k] = float("nan")
                     else:
                         scores[i, k] = self._score_surrogate_single(
                             target_mols[i], t_name
                         )
+                        pose_dists[i, k] = float("nan")
             return scores, pose_dists
 
         scores = self.dock_batch_multi_target(mols_per_target, target_names)

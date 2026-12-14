@@ -83,8 +83,21 @@ def build_offline_dpo_pairs(
     eta_qed: float = 1.5,
     eta_sa: float = 0.5,
     seed: int = 42,
+    allow_synthetic_mock: bool = False,
 ) -> DPOPairDataset:
-    """Construct transitive, cycle-free offline multi-target preference pairs ranked by Min-Max reward."""
+    """Construct synthetic mock preference pairs for unit/smoke tests ONLY.
+
+    WARNING: This function uses ``torch.rand`` synthetic Vina placeholders rather than real
+    3D docking and MUST NOT be used for production Stage 3 DPO experiments. Use
+    ``build_leakfree_training_real_vina_dpo_dataset`` for real Vina-ranked DPO pairs.
+    """
+    if not allow_synthetic_mock:
+        raise RuntimeError(
+            "build_offline_dpo_pairs uses synthetic torch.rand Vina placeholders and is disabled "
+            "by default to prevent accidental use in real experiments. Pass "
+            "allow_synthetic_mock=True only in unit/smoke tests, or use "
+            "build_leakfree_training_real_vina_dpo_dataset for real 3D Vina DPO."
+        )
     gen = torch.Generator().manual_seed(seed)
     n_samples = len(base_dataset)  # type: ignore[arg-type]
     if n_samples < 2:
