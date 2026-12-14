@@ -290,17 +290,22 @@ def main() -> None:
     s2_ckpt = out_dir / "checkpoints" / "stage2_official" / "best.pt"
     s2_hist_path = partial_dir / "hist_stage2.json"
     s2_csv_path = out_dir / "logs" / "stage2_official" / "metrics.csv"
-    if s2_ckpt.exists() and s2_hist_path.exists():
+    existing_s2_hist = (
+        json.loads(s2_hist_path.read_text(encoding="utf-8"))
+        if s2_hist_path.exists()
+        else []
+    )
+    if s2_ckpt.exists() and len(existing_s2_hist) >= args.stage2_epochs:
         load_model_checkpoint(model, s2_ckpt, device=device, prefer_ema=True)
-        hist_s2 = json.loads(s2_hist_path.read_text(encoding="utf-8"))
+        hist_s2 = existing_s2_hist
     else:
-        prior_hist_s2: List[Dict[str, float]] = []
-        done_s2_epochs = 0
+        prior_hist_s2: List[Dict[str, float]] = list(existing_s2_hist)
+        done_s2_epochs = len(prior_hist_s2)
         if s2_ckpt.exists():
             c2_part = load_model_checkpoint(
                 model, s2_ckpt, device=device, prefer_ema=False
             )
-            if s2_csv_path.exists():
+            if done_s2_epochs == 0 and s2_csv_path.exists():
                 with s2_csv_path.open("r", encoding="utf-8") as cf:
                     for row in csv.DictReader(cf):
                         prior_hist_s2.append(
@@ -316,7 +321,7 @@ def main() -> None:
                             }
                         )
                 done_s2_epochs = len(prior_hist_s2)
-            else:
+            elif done_s2_epochs == 0:
                 done_s2_epochs = max(1, int(c2_part.get("global_step", 0)) // 2557)
 
         rem_s2_epochs = max(0, args.stage2_epochs - done_s2_epochs)
