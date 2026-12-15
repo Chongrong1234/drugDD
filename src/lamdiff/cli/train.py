@@ -15,7 +15,10 @@ from lamdiff.data.mock_fixtures import build_mock_mtd2025_dataset
 from lamdiff.models.bi_tricouple_dit import BiTriCoupleDiT
 from lamdiff.training.trainer_dpo import DiffusionDPOTrainer, build_offline_dpo_pairs
 from lamdiff.training.trainer_stage1_2 import Stage12Trainer
-from lamdiff.utils.paths import get_default_config_dir
+from lamdiff.utils.logging import get_logger
+from lamdiff.utils.paths import get_data_root, get_default_config_dir
+
+logger = get_logger(__name__)
 
 
 def run_all_three_stages(
@@ -29,6 +32,34 @@ def run_all_three_stages(
     cfg3 = OmegaConf.load(cfg_dir / "stage3_dpo.yaml")
 
     torch.manual_seed(int(cfg1.seed))
+
+    # This CLI is the *mock smoke path*.  Training on synthetic targets produces numbers
+    # that must never reach a results table, so it refuses to run when a real prepared
+    # bundle is available (use the production pipeline instead) and refuses to run when
+    # mock data was not explicitly allowed.
+    data_root = get_data_root()
+    real_bundles = sorted((data_root / "mtd2025").glob("processed_official_mtd2025_split*.pt"))
+    if real_bundles:
+        raise RuntimeError(
+            "Found a real MTD2025 bundle at "
+            f"{real_bundles[0]}.\n"
+            "`lamdiff.cli.train` trains on synthetic mock data and must not be used for "
+            "real experiments.\n"
+            "Use the production pipeline instead:\n"
+            "  python -m lamdiff.cli.run_experiment --datasets all-available ..."
+        )
+    if not bool(cfg2.data.get("use_mock_if_missing", False)):
+        raise RuntimeError(
+            "No prepared MTD2025 bundle under "
+            f"{data_root / 'mtd2025'} and data.use_mock_if_missing is false.\n"
+            "Prepare the dataset with `python -m lamdiff.data.prepare_mtd2025`."
+        )
+    logger.warning(
+        "=" * 78
+        + "\nTRAINING ON SYNTHETIC MOCK DATA. Every metric produced by this run is\n"
+        "meaningless for publication; this path exists only for CI smoke tests.\n" + "=" * 78
+    )
+
     dataset, tokenizer, audit = build_mock_mtd2025_dataset(
         num_samples=int(cfg2.data.num_mock_samples),
         max_targets=int(cfg2.data.max_targets),

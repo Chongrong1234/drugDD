@@ -1,3 +1,6 @@
+# QUARANTINED 2026-12-15: `PolyTamGen` and `FuseDiff` were never verifiable as real
+# published methods in this literature; they were removed so they cannot appear in a
+# comparison table. Re-add only with a citation in configs/baselines/<dataset>.yaml.
 experiment: exp3_selectivity
 seed: 42
 num_molecules: 64
@@ -14,6 +17,5 @@ cns_property_window:
   logp_range: [1.5, 4.2]
 baselines:
   - LaMGen_GenerateThenFilter
-  - PolyTamGen
   - LaMDiff_NoNegativeGuidance
 output_dir: "./outputs/eval/exp3_selectivity"

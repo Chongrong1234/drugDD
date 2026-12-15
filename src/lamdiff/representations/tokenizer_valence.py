@@ -76,7 +76,11 @@ class TopologyTokenizer:
         self.root_atom_ids: List[int] = [
             i
             for i in self.chem_token_ids
-            if ("Branch" not in self.id_to_token[i] and "Ring" not in self.id_to_token[i])
+            if (
+                "Branch" not in self.id_to_token[i]
+                and "Ring" not in self.id_to_token[i]
+                and not self.id_to_token[i].startswith(("[H]", "[H+", "[H-", "[2H", "[3H"))
+            )
         ]
 
     @property

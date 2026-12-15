@@ -53,6 +53,7 @@ class Stage12Trainer:
         device: Optional[torch.device] = None,
         use_compile: bool = False,
         scheduler: Optional[TopologyFirstScheduler] = None,
+        joint_uncond_drop_prob: float = 0.10,
     ) -> None:
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if self.device.type == "cuda":
@@ -61,6 +62,7 @@ class Stage12Trainer:
 
         self.stage = stage
         self.is_stage1_uncond = stage == "stage1_geom"
+        self.joint_uncond_drop_prob = float(joint_uncond_drop_prob)
         self.model = model.to(self.device)
 
         if pretrained_ckpt is not None and Path(pretrained_ckpt).exists():
@@ -157,6 +159,12 @@ class Stage12Trainer:
                     tau_0, sched.alpha_geom
                 )
 
+                force_drop_both = self.is_stage1_uncond or (
+                    self.joint_uncond_drop_prob > 0.0
+                    and self.model.esmc_adapter.cond_dropout > 0.0
+                    and float(torch.rand((), device="cpu").item()) < self.joint_uncond_drop_prob
+                )
+
                 with self._autocast_ctx():
                     logits_topo, v_pred = self.exec_model(
                         z_topo=z_t,
@@ -168,8 +176,8 @@ class Stage12Trainer:
                         protein_residue_mask=prot_mask,
                         target_active_mask=tgt_active,
                         props=props,
-                        force_drop_targets=self.is_stage1_uncond,
-                        force_drop_props=self.is_stage1_uncond,
+                        force_drop_targets=force_drop_both,
+                        force_drop_props=force_drop_both,
                     )
                     loss_out = self.criterion(
                         logits_topo=logits_topo.float(),
@@ -218,7 +226,7 @@ class Stage12Trainer:
             self.logger.log(row)
             epoch_summaries.append(row)
             logger.info(
-                "[%s] Epoch %02d/%02d (step=%d) | loss_total=%.4f | mdlm=%.4f | torus_fm=%.4f",
+                "[%s] Epoch %02d/%02d (step=%d) | loss_total=%.4f | mdlm=%.4f | torus_fm=%.4f | clash=%.4f",
                 self.stage,
                 ep,
                 epochs,
@@ -226,6 +234,7 @@ class Stage12Trainer:
                 row["loss_total"],
                 row["loss_mdlm"],
                 row["loss_torus_fm"],
+                row["loss_steric_clash"],
             )
 
             if row["loss_total"] <= best_loss:

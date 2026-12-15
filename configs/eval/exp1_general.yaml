@@ -1,3 +1,6 @@
+# QUARANTINED 2026-12-15: `PolyTamGen` and `FuseDiff` were never verifiable as real
+# published methods in this literature; they were removed so they cannot appear in a
+# comparison table. Re-add only with a citation in configs/baselines/<dataset>.yaml.
 experiment: exp1_general
 seed: 42
 num_molecules_per_pair: 32
@@ -9,9 +12,7 @@ splits:
   - mtd2025_seqid_gt_08
 baselines:
   - LaMGen
-  - PolyTamGen
   - DualDiff
   - CompDiff
-  - FuseDiff
   - TamGen_GenThenPool
 output_dir: "./outputs/eval/exp1_general"

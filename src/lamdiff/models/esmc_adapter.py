@@ -40,11 +40,13 @@ class ESMCAdapter(nn.Module):
         esmc_dim: int = 960,
         hidden_dim: int = 256,
         cond_dropout: float = 0.15,
+        joint_drop_prob: float = 0.15,
     ) -> None:
         super().__init__()
         self.esmc_dim = esmc_dim
         self.hidden_dim = hidden_dim
         self.cond_dropout = cond_dropout
+        self.joint_drop_prob = joint_drop_prob
 
         self.proj = nn.Sequential(
             nn.LayerNorm(esmc_dim),
@@ -82,8 +84,16 @@ class ESMCAdapter(nn.Module):
         if force_drop_all:
             eff_target_mask = torch.zeros((bsz, num_targets), dtype=torch.bool, device=device)
         elif self.training and self.cond_dropout > 0.0:
-            keep = torch.rand((bsz, num_targets), device=device) >= self.cond_dropout
-            eff_target_mask = target_active_mask & keep
+            # Joint all-target dropout ensures the unconditional CFG branch is well-trained
+            # even for K >= 2 (independent dropout alone only hits all-null with prob p^K).
+            keep_indep = torch.rand((bsz, num_targets), device=device) >= self.cond_dropout
+            if self.joint_drop_prob > 0.0:
+                keep_joint = (
+                    torch.rand((bsz, 1), device=device) >= self.joint_drop_prob
+                ).expand(bsz, num_targets)
+                eff_target_mask = target_active_mask & keep_indep & keep_joint
+            else:
+                eff_target_mask = target_active_mask & keep_indep
         else:
             eff_target_mask = target_active_mask
 

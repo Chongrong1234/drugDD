@@ -8,13 +8,35 @@ vector for subset-composable Classifier-Free Guidance.
 from __future__ import annotations
 
 import math
+import os
+import sys
 from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
 from rdkit import Chem
-from rdkit.Chem import QED, Crippen, Descriptors, rdMolDescriptors
+from rdkit.Chem import QED, Crippen, Descriptors, RDConfig, rdMolDescriptors
 from torch import Tensor
+
+_RDKIT_SASCORER = None
+_RDKIT_SASCORER_CHECKED = False
+
+
+def _get_rdkit_sascorer():
+    global _RDKIT_SASCORER, _RDKIT_SASCORER_CHECKED
+    if _RDKIT_SASCORER_CHECKED:
+        return _RDKIT_SASCORER
+    _RDKIT_SASCORER_CHECKED = True
+    try:
+        sa_dir = os.path.join(RDConfig.RDContribDir, "SA_Score")
+        if os.path.isdir(sa_dir) and sa_dir not in sys.path:
+            sys.path.append(sa_dir)
+        import sascorer  # type: ignore[import-not-found]
+
+        _RDKIT_SASCORER = sascorer
+    except Exception:
+        _RDKIT_SASCORER = None
+    return _RDKIT_SASCORER
 
 PROPERTY_NAMES: Tuple[str, ...] = ("QED", "SA", "MW", "TPSA", "LogP")
 
@@ -28,7 +50,18 @@ PROPERTY_STATS: Dict[str, Tuple[float, float]] = {
 
 
 def estimate_sa_score(mol: Chem.Mol) -> float:
-    """Fast deterministic synthetic accessibility proxy aligned to ``[1.0, 10.0]`` scale."""
+    """Compute Ertl-Schuffenhauer RDKit ``sascorer`` SA score in ``[1.0, 10.0]`` (lower is easier).
+
+    Falls back to a deterministic topological complexity proxy only if RDKit Contrib
+    ``SA_Score/sascorer.py`` is unavailable in the runtime environment.
+    """
+    scorer = _get_rdkit_sascorer()
+    if scorer is not None:
+        try:
+            return float(min(10.0, max(1.0, scorer.calculateScore(mol))))
+        except Exception:
+            pass
+
     num_atoms = max(mol.GetNumHeavyAtoms(), 1)
     ring_info = mol.GetRingInfo()
     atom_rings = ring_info.AtomRings()
@@ -87,15 +120,18 @@ class MultiTaskConditioner(nn.Module):
         fourier_dim: int = 32,
         hidden_dim: int = 256,
         cond_dropout: float = 0.15,
+        joint_drop_prob: float = 0.25,
     ) -> None:
         super().__init__()
         self.num_props = num_props
         self.fourier_dim = fourier_dim
         self.hidden_dim = hidden_dim
         self.cond_dropout = cond_dropout
+        self.joint_drop_prob = joint_drop_prob
 
         gen = torch.Generator().manual_seed(2025)
-        freqs = torch.randn(num_props, fourier_dim // 2, generator=gen) * 1.5
+        # Keep bandwidth at 0.5 so 2*pi*z*f does not alias over standardized N(0, 1) inputs.
+        freqs = torch.randn(num_props, fourier_dim // 2, generator=gen) * 0.5
         self.register_buffer("fourier_freqs", freqs)
 
         self.per_prop_proj = nn.Sequential(
@@ -136,8 +172,16 @@ class MultiTaskConditioner(nn.Module):
         if force_drop_all:
             active_mask = torch.zeros(bsz, self.num_props, dtype=torch.bool, device=device)
         elif self.training and self.cond_dropout > 0.0:
-            keep = torch.rand(bsz, self.num_props, device=device) >= self.cond_dropout
-            active_mask = prop_mask & keep
+            # Joint all-property dropout guarantees Seq-Only inference (all props = NULL)
+            # is heavily covered during Stage-2 training instead of occurring with prob p^5 ~ 7.6e-5.
+            keep_indep = torch.rand(bsz, self.num_props, device=device) >= self.cond_dropout
+            if self.joint_drop_prob > 0.0:
+                keep_joint = (
+                    torch.rand(bsz, 1, device=device) >= self.joint_drop_prob
+                ).expand(bsz, self.num_props)
+                active_mask = prop_mask & keep_indep & keep_joint
+            else:
+                active_mask = prop_mask & keep_indep
         else:
             active_mask = prop_mask
 

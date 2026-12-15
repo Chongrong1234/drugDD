@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -10,9 +12,7 @@ import torch
 from rdkit import Chem
 from torch.utils.data import DataLoader
 
-from lamdiff.data.conformer_torsion import embed_3d_template
 from lamdiff.data.mock_fixtures import (
-    MOCK_DRUGLIKE_POOL_SMILES,
     TARGET_PROTEIN_SEQUENCES,
     build_mock_mtd2025_dataset,
     synthesize_esmc_embedding,
@@ -21,12 +21,14 @@ from lamdiff.evaluation.docking import ParallelDockingEvaluator
 from lamdiff.evaluation.metrics import (
     evaluate_molecular_generation_suite,
     load_molecules_from_file,
-    save_molecules_to_sdf,
 )
 from lamdiff.models.bi_tricouple_dit import BiTriCoupleDiT
 from lamdiff.representations.tokenizer_valence import TopologyTokenizer
 from lamdiff.training.trainer_dpo import DiffusionDPOTrainer, build_offline_dpo_pairs
 from lamdiff.training.trainer_stage1_2 import Stage12Trainer
+from lamdiff.utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 _TRAINED_BUNDLE_CACHE: Dict[
     Tuple[Any, ...], Tuple[BiTriCoupleDiT, TopologyTokenizer, List[str]]
@@ -42,7 +44,19 @@ def build_trained_lamdiff_bundle(
     dpo_epochs: int = 8,
     work_dir: str | Path = "./outputs/eval/_models",
 ) -> Tuple[BiTriCoupleDiT, TopologyTokenizer, List[str]]:
-    """Build and warm-train a LaMDiff model variant on the zero-leakage corpus (cached across suites)."""
+    """Build and warm-train a LaMDiff model variant on the zero-leakage corpus (cached across suites).
+
+    The training corpus is synthetic (``build_mock_mtd2025_dataset``): real target sequences
+    drawn from fixtures, mock molecules, a toy-width model.  Any number produced from such a
+    bundle validates plumbing only, so building it requires an explicit environment opt-in.
+    """
+    if os.environ.get("LAMDIFF_ALLOW_SYNTHETIC_BENCH") != "1":
+        raise RuntimeError(
+            "build_trained_lamdiff_bundle() trains on a SYNTHETIC mock corpus and must not be "
+            "used for reported results. Set LAMDIFF_ALLOW_SYNTHETIC_BENCH=1 to acknowledge "
+            "that every metric derived from this bundle is plumbing validation only, or "
+            "evaluate a real checkpoint instead."
+        )
     cache_key = (
         seed,
         include_stage3_dpo,
@@ -145,63 +159,102 @@ def build_target_conditioning_tensors(
     return emb_t, mask_t, active_t
 
 
+class BaselineUnavailableError(FileNotFoundError):
+    """Raised when a baseline's generated molecules are not on disk.
+
+    Baseline molecules must be the ones the baseline actually produced (or that were
+    downloaded from its release).  They are never synthesised: a fabricated baseline pool
+    makes every downstream comparison meaningless, and the failure would not be visible in
+    the resulting table.
+    """
+
+
 def prepare_standardized_baseline_sdf(
     baseline_name: str,
     num_mols: int,
     out_dir: Path,
     external_baseline_files: Optional[Mapping[str, str | Path]] = None,
     seed: int = 100,
+    latency_sec_per_mol: Optional[float] = None,
 ) -> Tuple[Path, float]:
-    """Resolve external baseline .sdf/.smi file or synthesize standardized reference baseline .sdf."""
+    """Resolve a baseline's standardized molecule file.
+
+    Returns ``(path, sec_per_mol)``.  ``sec_per_mol`` is ``nan`` unless the caller supplies
+    an attributable latency; a baseline's latency belongs to the same provenance path as
+    its other metrics (``configs/baselines/*.yaml``).
+
+    Raises :class:`BaselineUnavailableError` when the file is missing.  ``num_mols`` and
+    ``seed`` are retained for API compatibility and are deliberately unused: this function
+    never generates molecules.
+    """
+    del num_mols, seed  # never used to synthesise anything
+    latency = float(latency_sec_per_mol) if latency_sec_per_mol is not None else float("nan")
+
     if external_baseline_files and baseline_name in external_baseline_files:
         ext_path = Path(external_baseline_files[baseline_name])
         if ext_path.exists():
-            return ext_path, 1.0
+            if not math.isfinite(latency):
+                logger.warning(
+                    "Baseline %s: no attributable sec/mol provided; latency will be NaN "
+                    "rather than a placeholder",
+                    baseline_name,
+                )
+            return ext_path, latency
 
-    latency_table = {
-        "LaMGen": 0.58,
-        "LaMGen_ZeroShot": 0.58,
-        "LaMGen_FewShot": 0.62,
-        "LaMGen_GenerateThenFilter": 2.85,
-        "PolyTamGen": 0.74,
-        "DualDiff": 14.20,
-        "CompDiff": 16.80,
-        "FuseDiff": 12.90,
-        "TamGen_GenThenPool": 1.45,
-        "AIxFuse": 9.60,
-        "REINVENT_2_0": 3.40,
-        "CombiMOTS": 5.10,
-        "MT_ConBiFormer_GPT": 0.92,
-    }
-    sec_per_mol = latency_table.get(baseline_name, 1.50)
+    expected = out_dir / "sdf" / f"{baseline_name}.sdf"
+    hint = (
+        f"Baseline {baseline_name!r} has no molecule file.\n"
+        f"  looked for: {expected}\n"
+        f"  external map: "
+        f"{dict(external_baseline_files) if external_baseline_files else '<none>'}\n"
+        f"Generate or download the baseline's actual output and pass it via "
+        f"external_baseline_files; synthesising a stand-in pool is not permitted."
+    )
+    raise BaselineUnavailableError(hint)
 
-    candidate_scaffolds = list(MOCK_DRUGLIKE_POOL_SMILES) + [
-        "COc1ccc(CCNC(=O)c2ccc(F)cc2)cc1",
-        "Cc1noc(C)c1CNc1ccc(C(N)=O)cc1",
-        "O=C(Nc1ccc(Cl)cc1)C1CCN(C(=O)C2CC2)CC1",
-        "Fc1ccc(-c2nc(N3CCOCC3)nc3ccccc23)cc1",
-        "CN1CCN(c2ccc(NC(=O)c3cccs3)cc2)CC1",
-        "COc1cc(NC(=O)C2CCCCC2)ccc1F",
-    ]
-    rng = np.random.default_rng(seed + abs(hash(baseline_name)) % 10000)
-    chosen = [
-        candidate_scaffolds[int(i)]
-        for i in rng.integers(0, len(candidate_scaffolds), size=num_mols)
-    ]
-    mols_3d: List[Optional[Chem.Mol]] = []
-    for i, smi in enumerate(chosen):
-        mol = embed_3d_template(smi, seed=seed + i)
-        if baseline_name in ("DualDiff", "CompDiff", "FuseDiff"):
-            conf = mol.GetConformer(0)
-            pos = np.array(conf.GetPositions(), dtype=np.float64)
-            pos += rng.normal(0.0, 0.06, size=pos.shape)
-            for a_idx in range(mol.GetNumAtoms()):
-                conf.SetAtomPosition(a_idx, tuple(float(v) for v in pos[a_idx]))
-        mols_3d.append(mol)
 
-    sdf_path = out_dir / "sdf" / f"{baseline_name}.sdf"
-    save_molecules_to_sdf(mols_3d, sdf_path)
-    return sdf_path, sec_per_mol
+# Baselines whose molecule files are absent, as (name, reason).  Populated by
+# resolve_optional_baseline so result manifests can state which comparisons were skipped
+# instead of quietly dropping them.
+SKIPPED_BASELINES: List[Dict[str, str]] = []
+
+
+def resolve_optional_baseline(
+    baseline_name: str,
+    num_mols: int,
+    out_dir: Path,
+    external_baseline_files: Optional[Mapping[str, str | Path]] = None,
+    seed: int = 100,
+    latency_sec_per_mol: Optional[float] = None,
+) -> Optional[Tuple[Path, float]]:
+    """Resolve a baseline file, returning ``None`` (and recording why) when absent.
+
+    Callers that can legitimately proceed with a subset of baselines (the exploratory
+    ``exp*`` suites) use this; callers that *require* the file use
+    :func:`prepare_standardized_baseline_sdf`, which raises.
+    """
+    try:
+        return prepare_standardized_baseline_sdf(
+            baseline_name,
+            num_mols=num_mols,
+            out_dir=out_dir,
+            external_baseline_files=external_baseline_files,
+            seed=seed,
+            latency_sec_per_mol=latency_sec_per_mol,
+        )
+    except BaselineUnavailableError as exc:
+        reason = str(exc).splitlines()[0]
+        SKIPPED_BASELINES.append({"baseline": baseline_name, "reason": reason})
+        logger.warning("Skipping baseline %s: %s", baseline_name, reason)
+        return None
+
+
+def skipped_baselines() -> List[Dict[str, str]]:
+    """Names and reasons of baselines skipped so far (deduplicated)."""
+    seen: Dict[str, str] = {}
+    for item in SKIPPED_BASELINES:
+        seen.setdefault(item["baseline"], item["reason"])
+    return [{"baseline": b, "reason": r} for b, r in sorted(seen.items())]
 
 
 def evaluate_from_standardized_files(
@@ -212,9 +265,20 @@ def evaluate_from_standardized_files(
     neg_off_targets: Sequence[str] = (),
     property_window: Optional[Mapping[str, Any]] = None,
     use_real_vina_python: bool = False,
+    receptor_pdbqt_dir: Optional[str | Path] = None,
+    strict_real_docking: Optional[bool] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Run unified evaluation over standardized ``.sdf`` / ``.smi`` outputs for all methods."""
-    docker = ParallelDockingEvaluator(use_real_vina_python=use_real_vina_python)
+    import os
+
+    if strict_real_docking is None:
+        ci_mode = os.environ.get("LAMDIFF_CI_MODE") == "1"
+        strict_real_docking = not (ci_mode and not use_real_vina_python)
+    docker = ParallelDockingEvaluator(
+        receptor_pdbqt_dir=receptor_pdbqt_dir,
+        use_real_vina_python=use_real_vina_python,
+        strict_real_docking=strict_real_docking,
+    )
     results: Dict[str, Dict[str, Any]] = {}
     for method_name, (fpath, latency) in method_files.items():
         loaded_mols = load_molecules_from_file(fpath, embed_if_2d=True)

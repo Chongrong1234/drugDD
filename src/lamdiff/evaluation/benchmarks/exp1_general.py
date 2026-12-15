@@ -12,7 +12,8 @@ from lamdiff.evaluation.benchmarks.common import (
     build_target_conditioning_tensors,
     build_trained_lamdiff_bundle,
     evaluate_from_standardized_files,
-    prepare_standardized_baseline_sdf,
+    resolve_optional_baseline,
+    skipped_baselines,
 )
 from lamdiff.evaluation.metrics import save_molecules_to_sdf
 from lamdiff.representations.property_conditioner import normalize_properties
@@ -41,12 +42,12 @@ def run_exp1_general_benchmark(
         "mtd2025_seqid_lt_04": ("DRD2", "BACE1"),
         "mtd2025_seqid_gt_08": ("EGFR", "HER2"),
     }
+    # PolyTamGen / FuseDiff were removed: no verifiable publication backs them, so they
+    # cannot be listed as baselines (see docs/DATASETS_AND_PROTOCOL.md, "refused").
     baselines = [
         "LaMGen",
-        "PolyTamGen",
         "DualDiff",
         "CompDiff",
-        "FuseDiff",
         "TamGen_GenThenPool",
     ]
 
@@ -86,14 +87,16 @@ def run_exp1_general_benchmark(
             "LaMDiff": (lamdiff_sdf, sampled.sec_per_mol)
         }
         for b_idx, b_name in enumerate(baselines):
-            b_sdf, b_lat = prepare_standardized_baseline_sdf(
+            resolved = resolve_optional_baseline(
                 b_name,
                 num_mols=num_mols,
                 out_dir=split_dir,
                 external_baseline_files=external_baseline_files,
                 seed=seed + 100 * (b_idx + 1),
             )
-            method_files[b_name] = (b_sdf, b_lat)
+            if resolved is None:
+                continue
+            method_files[b_name] = resolved
 
         all_split_results[split_name] = {
             "targets": list(target_pair),
@@ -108,6 +111,16 @@ def run_exp1_general_benchmark(
         "experiment": "exp1_general",
         "num_mols_per_split": num_mols,
         "splits": all_split_results,
+        "baselines_unavailable": skipped_baselines(),
+        "provenance": {
+            "synthetic_model": True,
+            "note": (
+                "Trained on synthetic mock targets with a toy architecture; every "
+                "number here is plumbing validation, not a benchmark result. "
+                "Baselines listed under baselines_unavailable had no molecule file "
+                "and were skipped rather than synthesised."
+            ),
+        },
     }
     (out_dir / "exp1_results.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"

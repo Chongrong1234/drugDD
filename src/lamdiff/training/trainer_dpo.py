@@ -8,6 +8,8 @@ without slow online RL docking loops.
 
 from __future__ import annotations
 
+import warnings
+import os
 import copy
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -98,6 +100,21 @@ def build_offline_dpo_pairs(
             "allow_synthetic_mock=True only in unit/smoke tests, or use "
             "build_leakfree_training_real_vina_dpo_dataset for real 3D Vina DPO."
         )
+    # A flag that every caller can set is not a guard.  Synthetic preference pairs also
+    # require an explicit environment opt-in, so a production config cannot enable them by
+    # accident, and CI must announce itself.
+    if os.environ.get("LAMDIFF_ALLOW_SYNTHETIC_DPO") != "1":
+        raise RuntimeError(
+            "Refusing to build synthetic DPO pairs: set LAMDIFF_ALLOW_SYNTHETIC_DPO=1 to "
+            "confirm this is a unit/smoke test. Rewards built here come from torch.rand, "
+            "not from docking, so any DPO result computed from them is not a real result."
+        )
+    warnings.warn(
+        "build_offline_dpo_pairs: constructing SYNTHETIC preference pairs "
+        "(torch.rand rewards); the resulting DPO model is for tests only.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
     gen = torch.Generator().manual_seed(seed)
     n_samples = len(base_dataset)  # type: ignore[arg-type]
     if n_samples < 2:

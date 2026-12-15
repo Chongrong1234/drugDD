@@ -55,7 +55,13 @@ def test_all_four_benchmarks_end_to_end(tmp_path: Path) -> None:
 
     r3 = run_exp3_selectivity_benchmark(num_mols=8, num_steps=10, output_dir=tmp_path / "exp3")
     assert "selectivity_delta_vina" in r3["methods"]["LaMDiff"]
-    assert "LaMGen_GenerateThenFilter" in r3["methods"]
+    # A baseline whose molecule file is absent is skipped and recorded, never synthesised.
+    assert "LaMGen_GenerateThenFilter" not in r3["methods"]
+    assert any(
+        item["baseline"] == "LaMGen_GenerateThenFilter"
+        for item in r3["baselines_unavailable"]
+    )
+    assert r3["provenance"]["synthetic_model"] is True
 
     r4 = run_exp4_ablations_benchmark(
         num_mols=8, pareto_steps=(5, 10, 20), output_dir=tmp_path / "exp4"

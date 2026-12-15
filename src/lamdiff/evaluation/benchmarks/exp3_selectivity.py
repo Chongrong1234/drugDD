@@ -12,7 +12,8 @@ from lamdiff.evaluation.benchmarks.common import (
     build_target_conditioning_tensors,
     build_trained_lamdiff_bundle,
     evaluate_from_standardized_files,
-    prepare_standardized_baseline_sdf,
+    resolve_optional_baseline,
+    skipped_baselines,
 )
 from lamdiff.evaluation.metrics import save_molecules_to_sdf
 from lamdiff.representations.property_conditioner import normalize_properties
@@ -111,15 +112,17 @@ def run_exp3_selectivity_benchmark(
         "LaMDiff_NoNegativeGuidance": (sdf_no_neg, sampled_no_neg.sec_per_mol),
     }
 
-    for b_idx, b_name in enumerate(["LaMGen_GenerateThenFilter", "PolyTamGen"]):
-        b_sdf, b_lat = prepare_standardized_baseline_sdf(
+    for b_idx, b_name in enumerate(["LaMGen_GenerateThenFilter"]):
+        resolved = resolve_optional_baseline(
             b_name,
             num_mols=num_mols,
             out_dir=out_dir,
             external_baseline_files=external_baseline_files,
             seed=seed + 300 + 41 * b_idx,
         )
-        method_files[b_name] = (b_sdf, b_lat)
+        if resolved is None:
+            continue
+        method_files[b_name] = resolved
 
     methods_metrics = evaluate_from_standardized_files(
         method_files=method_files,
@@ -135,6 +138,16 @@ def run_exp3_selectivity_benchmark(
         "neg_off_targets": neg_targets,
         "cns_property_window": CNS_PROPERTY_WINDOW,
         "methods": methods_metrics,
+        "baselines_unavailable": skipped_baselines(),
+        "provenance": {
+            "synthetic_model": True,
+            "note": (
+                "Trained on synthetic mock targets with a toy architecture; every "
+                "number here is plumbing validation, not a benchmark result. "
+                "Baselines listed under baselines_unavailable had no molecule file "
+                "and were skipped rather than synthesised."
+            ),
+        },
     }
     (out_dir / "exp3_results.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"

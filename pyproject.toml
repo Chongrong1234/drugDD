@@ -64,6 +64,7 @@ lamdiff-bench-speed = "lamdiff.cli.benchmark_speed:main"
 lamdiff-artifacts = "lamdiff.cli.generate_artifacts:main"
 lamdiff-experiment = "lamdiff.cli.run_experiment:main"
 lamdiff-diagnose = "lamdiff.cli.run_diagnostics:main"
+lamdiff-referee = "lamdiff.evaluation.docking_referee:main"
 lamdiff-fetch-zenodo = "lamdiff.data.zenodo_fetcher:main"
 
 [tool.setuptools.packages.find]
@@ -77,6 +78,9 @@ lamdiff = ["py.typed"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
+markers = [
+    "no_ci_surrogate: run without LAMDIFF_CI_MODE to test strict production docking defaults",
+]
 
 [tool.ruff]
 line-length = 100

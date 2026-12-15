@@ -33,11 +33,11 @@ def main() -> None:
     parser.add_argument("--num-heads", type=int, default=8)
     parser.add_argument("--max-seq-len", type=int, default=72)
     parser.add_argument("--mols-per-pair", type=int, default=100)
-    parser.add_argument("--num-steps", type=int, default=60)
-    parser.add_argument("--sample-temp", type=float, default=0.62)
-    parser.add_argument("--unmask-strategy", choices=["random", "confidence"], default="confidence")
-    parser.add_argument("--remask-ratio", type=float, default=0.10)
-    parser.add_argument("--vina-exhaustiveness", type=int, default=8)
+    parser.add_argument("--num-steps", type=int, default=40)
+    parser.add_argument("--sample-temp", type=float, default=0.85)
+    parser.add_argument("--unmask-strategy", choices=["random", "confidence"], default="random")
+    parser.add_argument("--remask-ratio", type=float, default=0.0)
+    parser.add_argument("--vina-exhaustiveness", type=int, default=32)
     parser.add_argument("--cpu-threads", type=int, default=16)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -80,6 +80,7 @@ def main() -> None:
         use_real_vina_python=True,
         strict_real_docking=True,
         cpu_threads=args.cpu_threads,
+        vina_seed=args.seed,
     )
     sampler = ComposableCFGSampler(model=model, tokenizer=tokenizer)
 

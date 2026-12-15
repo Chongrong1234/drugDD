@@ -12,7 +12,7 @@ data:
   max_protein_len: 1536
   esmc_dim: 1152
   batch_size: 128
-  num_workers: 0
+  num_workers: 8
   leakage_tanimoto_cutoff: 0.6
   audit_log_path: "./logs/data_leakage_audit.json"
 

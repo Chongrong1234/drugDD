@@ -482,7 +482,7 @@ def extract_pose_centroid_from_pdbqt(pose_pdbqt: str) -> Optional[np.ndarray]:
 
 _VINA_WORKER_OBJ: Any = None
 _VINA_WORKER_REF_CENTER: Optional[np.ndarray] = None
-_VINA_WORKER_EXHAUST: int = 8
+_VINA_WORKER_EXHAUST: int = 32
 _VINA_WORKER_RET_DIST: bool = False
 
 
@@ -492,6 +492,7 @@ def _init_parallel_vina_worker(
     box_size: Tuple[float, float, float],
     exhaustiveness: int,
     return_pose_distances: bool,
+    vina_seed: int = 42,
 ) -> None:
     global _VINA_WORKER_OBJ, _VINA_WORKER_REF_CENTER, _VINA_WORKER_EXHAUST, _VINA_WORKER_RET_DIST
     os.environ['OMP_NUM_THREADS'] = '1'
@@ -499,7 +500,7 @@ def _init_parallel_vina_worker(
     os.environ['MKL_NUM_THREADS'] = '1'
     from vina import Vina
 
-    v = Vina(sf_name="vina", cpu=1, verbosity=0)
+    v = Vina(sf_name="vina", cpu=1, seed=int(vina_seed), verbosity=0)
     v.set_receptor(pdbqt_path_str)
     v.compute_vina_maps(center=list(center), box_size=list(box_size))
     _VINA_WORKER_OBJ = v
@@ -517,10 +518,10 @@ def _dock_single_mol_bytes_worker(mol_bytes: Optional[bytes]) -> Tuple[Optional[
         if not lig_pdbqt:
             return (None, 99.0)
         _VINA_WORKER_OBJ.set_ligand_from_string(lig_pdbqt)
-        _VINA_WORKER_OBJ.dock(exhaustiveness=_VINA_WORKER_EXHAUST, n_poses=1, max_evals=50000)
+        _VINA_WORKER_OBJ.dock(exhaustiveness=_VINA_WORKER_EXHAUST, n_poses=1)
         energies = _VINA_WORKER_OBJ.energies(n_poses=1)
         if energies is not None and len(energies) > 0:
-            val = round(max(-16.0, min(0.0, float(energies[0][0]))), 4)
+            val = round(float(energies[0][0]), 4)
             dist = 0.0
             if _VINA_WORKER_RET_DIST and _VINA_WORKER_REF_CENTER is not None:
                 pose_str = _VINA_WORKER_OBJ.poses(n_poses=1)
@@ -543,13 +544,15 @@ class CachedRealVinaEngine:
         self,
         receptor_dir: str | Path,
         cpu_threads: int = 16,
-        exhaustiveness: int = 8,
+        exhaustiveness: int = 32,
         max_cached_maps: int = 12,
+        vina_seed: int = 42,
     ) -> None:
         self.receptor_dir = Path(receptor_dir)
         self.cpu_threads = max(1, int(cpu_threads))
         self.exhaustiveness = exhaustiveness
         self.max_cached_maps = max_cached_maps
+        self.vina_seed = int(vina_seed)
         self._vina_cache: collections.OrderedDict[str, object] = collections.OrderedDict()
         self._centers: Dict[str, Tuple[float, float, float]] = {}
 
@@ -576,7 +579,12 @@ class CachedRealVinaEngine:
         while len(self._vina_cache) >= self.max_cached_maps:
             self._vina_cache.popitem(last=False)
 
-        v = Vina(sf_name="vina", cpu=min(self.cpu_threads, self.exhaustiveness), verbosity=0)
+        v = Vina(
+            sf_name="vina",
+            cpu=min(self.cpu_threads, self.exhaustiveness),
+            seed=self.vina_seed,
+            verbosity=0,
+        )
         v.set_receptor(str(pdbqt_path))
         v.compute_vina_maps(center=list(center), box_size=list(box_size))
         self._vina_cache[cache_key] = v
@@ -615,6 +623,7 @@ class CachedRealVinaEngine:
                     box_size,
                     self.exhaustiveness,
                     return_pose_distances,
+                    self.vina_seed,
                 ),
             ) as pool:
                 chunk = max(1, len(mol_payloads) // (n_workers * 2))
@@ -643,11 +652,11 @@ class CachedRealVinaEngine:
                 continue
             try:
                 v.set_ligand_from_string(lig_pdbqt)
-                v.dock(exhaustiveness=self.exhaustiveness, n_poses=1, max_evals=50000)
+                v.dock(exhaustiveness=self.exhaustiveness, n_poses=1)
                 energies = v.energies(n_poses=1)
                 if energies is not None and len(energies) > 0:
                     val = float(energies[0][0])
-                    scores.append(round(max(-16.0, min(0.0, val)), 4))
+                    scores.append(round(val, 4))
                     if return_pose_distances:
                         pose_str = v.poses(n_poses=1)
                         c_pose = (

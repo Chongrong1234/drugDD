@@ -13,6 +13,7 @@ from lamdiff.evaluation.benchmarks.common import (
     build_target_conditioning_tensors,
     build_trained_lamdiff_bundle,
     evaluate_from_standardized_files,
+    skipped_baselines,
 )
 from lamdiff.evaluation.metrics import save_molecules_to_sdf
 from lamdiff.representations.property_conditioner import normalize_properties
@@ -159,6 +160,16 @@ def run_exp4_ablations_benchmark(
         "targets": pos_targets,
         "variants": ablation_metrics,
         "pareto_curve": pareto_curve,
+        "baselines_unavailable": skipped_baselines(),
+        "provenance": {
+            "synthetic_model": True,
+            "note": (
+                "Trained on synthetic mock targets with a toy architecture; every "
+                "number here is plumbing validation, not a benchmark result. "
+                "Baselines listed under baselines_unavailable had no molecule file "
+                "and were skipped rather than synthesised."
+            ),
+        },
     }
     (out_dir / "exp4_results.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"

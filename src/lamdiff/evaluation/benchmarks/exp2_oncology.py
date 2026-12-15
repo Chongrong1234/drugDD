@@ -13,7 +13,8 @@ from lamdiff.evaluation.benchmarks.common import (
     build_target_conditioning_tensors,
     build_trained_lamdiff_bundle,
     evaluate_from_standardized_files,
-    prepare_standardized_baseline_sdf,
+    resolve_optional_baseline,
+    skipped_baselines,
 )
 from lamdiff.evaluation.metrics import save_molecules_to_sdf
 from lamdiff.representations.property_conditioner import normalize_properties
@@ -88,14 +89,16 @@ def run_exp2_oncology_benchmark(
             "LaMDiff": (lamdiff_sdf, sampled.sec_per_mol)
         }
         for b_idx, b_name in enumerate(baselines):
-            b_sdf, b_lat = prepare_standardized_baseline_sdf(
+            resolved = resolve_optional_baseline(
                 b_name,
                 num_mols=num_mols,
                 out_dir=sys_dir,
                 external_baseline_files=external_baseline_files,
                 seed=seed + 200 + 37 * b_idx,
             )
-            method_files[b_name] = (b_sdf, b_lat)
+            if resolved is None:
+                continue
+            method_files[b_name] = resolved
 
         ref_actives = GOLD_STANDARD_ONCOLOGY_ACTIVES[sys_key]
         system_results[sys_key] = {
@@ -115,6 +118,16 @@ def run_exp2_oncology_benchmark(
             len(v) for v in GOLD_STANDARD_ONCOLOGY_ACTIVES.values()
         ),
         "systems": system_results,
+        "baselines_unavailable": skipped_baselines(),
+        "provenance": {
+            "synthetic_model": True,
+            "note": (
+                "Trained on synthetic mock targets with a toy architecture; every "
+                "number here is plumbing validation, not a benchmark result. "
+                "Baselines listed under baselines_unavailable had no molecule file "
+                "and were skipped rather than synthesised."
+            ),
+        },
     }
     (out_dir / "exp2_results.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"

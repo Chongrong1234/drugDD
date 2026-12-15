@@ -10,6 +10,7 @@ Strict Guardrails:
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import shutil
 import subprocess
 import tempfile
@@ -204,16 +205,20 @@ class ParallelDockingEvaluator:
         self,
         receptor_pdbqt_dir: Optional[str | Path] = None,
         max_workers: int = 4,
-        exhaustiveness: int = 8,
+        exhaustiveness: int = 32,
         use_real_vina_python: bool = False,
-        strict_real_docking: bool = False,
+        strict_real_docking: bool = True,
+        allow_ci_surrogate: bool = False,
         cpu_threads: int = 16,
+        vina_seed: int = 42,
     ) -> None:
         self.receptor_dir = Path(receptor_pdbqt_dir) if receptor_pdbqt_dir else None
         self.max_workers = max_workers
         self.exhaustiveness = exhaustiveness
         self.use_real_vina_python = use_real_vina_python
         self.strict_real_docking = strict_real_docking
+        self.allow_ci_surrogate = allow_ci_surrogate
+        self.vina_seed = int(vina_seed)
         self.failed_dock_count = 0
         self._real_vina_engine: Optional[CachedRealVinaEngine] = None
 
@@ -229,6 +234,7 @@ class ParallelDockingEvaluator:
                     receptor_dir=self.receptor_dir,
                     cpu_threads=cpu_threads,
                     exhaustiveness=exhaustiveness,
+                    vina_seed=self.vina_seed,
                 )
             except Exception as exc:
                 if self.strict_real_docking:
@@ -255,9 +261,16 @@ class ParallelDockingEvaluator:
 
     def _score_surrogate_single(self, mol: Optional[Chem.Mol], target_name: str) -> float:
         """Offline CI unit-test physicochemical mock (zero reference to test-set active fingerprints)."""
-        if self.strict_real_docking:
+        # The environment opt-in is the production guard: outside CI nothing may score a
+        # molecule with a physicochemical formula.  strict_real_docking separately
+        # governs whether an engine *failure* may fall back (it returns 0.0 and counts the
+        # failure instead), so it must not veto the CI surrogate path used by the suite.
+        ci_enabled = os.environ.get("LAMDIFF_CI_MODE") == "1" or self.allow_ci_surrogate
+        if not ci_enabled:
             raise RuntimeError(
-                "Surrogate docking is strictly forbidden in official protocol mode!"
+                "Surrogate docking is strictly forbidden outside CI unit tests! "
+                "Provide real AutoDock Vina receptors (use_real_vina_python=True, strict_real_docking=True), "
+                "or set LAMDIFF_CI_MODE=1 with strict_real_docking=False exclusively inside CI tests."
             )
         if mol is None or mol.GetNumHeavyAtoms() < 2:
             return 0.0
