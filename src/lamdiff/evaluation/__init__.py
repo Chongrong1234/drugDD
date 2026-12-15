@@ -1,5 +1,23 @@
 """2D/3D molecular evaluation metrics, AutoDock Vina docking wrappers, and publication reporters."""
 
+from lamdiff.evaluation.baselines import (
+    BaselineProvenanceError,
+    BaselineRecord,
+    BaselineStore,
+    load_store,
+)
+from lamdiff.evaluation.protocol import (
+    ComparisonRow,
+    InsufficientPoolError,
+    PoolScores,
+    Statistic,
+    StatisticMismatchError,
+    apply_statistic,
+    bootstrap_ci,
+    compare,
+    holm_bonferroni,
+    select_subset,
+)
 from lamdiff.evaluation.docking import (
     STANDARD_RECEPTOR_BOXES,
     ParallelDockingEvaluator,
@@ -28,6 +46,20 @@ from lamdiff.evaluation.reporting import (
 )
 
 __all__ = [
+    "BaselineProvenanceError",
+    "BaselineRecord",
+    "BaselineStore",
+    "ComparisonRow",
+    "InsufficientPoolError",
+    "PoolScores",
+    "Statistic",
+    "StatisticMismatchError",
+    "apply_statistic",
+    "bootstrap_ci",
+    "compare",
+    "holm_bonferroni",
+    "load_store",
+    "select_subset",
     "CachedRealVinaEngine",
     "OFFICIAL_RECEPTOR_PDB_MAP",
     "ParallelDockingEvaluator",
