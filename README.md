@@ -52,6 +52,17 @@
 
 ---
 
+## Remote Compute Environment
+
+All training, AutoDock Vina 3D docking, and evaluation experiments for this project run on the dedicated A100 server:
+
+- **SSH**: `ssh -p 20261 donghui@172.21.1.101` (hostname `n1`, NVIDIA A100-SXM4-40GB)
+- **Workspace Root**: `/home/donghui/lichongrong/`
+  - Code (`v2` active runner): `/home/donghui/lichongrong/lamdiff_v2`
+  - Python venv, datasets, logs & outputs: `/home/donghui/lichongrong/lamdiff` (`/.venv/bin/python`, `/data`, `/logs`, `/outputs`)
+
+---
+
 ## Installation
 
 ```bash

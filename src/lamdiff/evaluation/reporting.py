@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence, Optional
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+
+from lamdiff.utils.logging import get_logger
+
+logger = get_logger(__name__)
 import numpy as np
 from scipy import stats
 
@@ -339,16 +343,101 @@ def generate_all_paper_artifacts(
     return manifest
 
 
+def _require_arena(
+    results: Dict[str, Any], key: str, required: Sequence[str] = ()
+) -> Dict[str, Any]:
+    """Return an arena payload, or raise if that arena did not actually run.
+
+    A skipped arena is stored as ``{"status": ..., "reason": ...}``.  Without this guard the
+    table builders iterate over its (absent) method keys and silently emit a table that
+    contains only baseline rows: a publication artifact that looks complete while the method
+    under test is missing from it.
+    """
+    payload = results.get(key)
+    if not isinstance(payload, dict):
+        raise KeyError(f"{key} (arena absent)")
+    if "status" in payload and "reason" in payload:
+        raise KeyError(f"{key} (arena skipped: {payload.get('reason')})")
+    missing = [name for name in required if name not in payload]
+    if missing:
+        raise KeyError(f"{key} (missing {missing})")
+    return payload
+
+
+def _negative(value: Optional[float]) -> float:
+    """Negate for plotting, mapping "not measured" to NaN so matplotlib skips the bar."""
+    return float("nan") if value is None else -float(value)
+
+
+def _negative_mean(a: Optional[float], b: Optional[float]) -> float:
+    """Negated mean of two per-target scores; NaN when either side was not measured."""
+    if a is None or b is None:
+        return float("nan")
+    return -0.5 * (float(a) + float(b))
+
+
 def export_official_publication_artifacts(
     results: Dict[str, Any], out_dir: Path
 ) -> None:
-    """Export all 5 official-protocol LaTeX booktabs tables and convergence/OOD vector figures."""
+    """Export the official-protocol LaTeX tables and figures for the arenas that ran.
+
+    A run may legitimately cover only some datasets (``--datasets``), so each artifact is
+    exported independently: a missing arena is recorded in ``tables/EXPORT_MANIFEST.json``
+    instead of aborting the whole export and leaving the user with a half-written
+    ``outputs`` tree and no explanation.
+    """
     tab_dir = out_dir / "tables"
     fig_dir = out_dir / "figures"
     tab_dir.mkdir(parents=True, exist_ok=True)
     fig_dir.mkdir(parents=True, exist_ok=True)
 
-    a1 = results["arena1_test_set1"]
+    exported: List[str] = []
+    skipped: List[Dict[str, str]] = []
+    plan = (
+        ("table1_official_testset1_ood20", _export_official_table1_official_testset1_ood20),
+        ("table2_official_testset2_10k", _export_official_table2_official_testset2_10k),
+        ("table3_official_jnk3_gsk3b", _export_official_table3_official_jnk3_gsk3b),
+        ("table4_official_oncology", _export_official_table4_official_oncology),
+        (
+            "table5_selectivity_and_ablations",
+            _export_official_table5_selectivity_and_ablations,
+        ),
+        ("figures", _export_official_figures),
+    )
+    for artifact, builder in plan:
+        try:
+            builder(results, tab_dir, fig_dir)
+        except (KeyError, TypeError, ValueError, NameError) as exc:
+            skipped.append({"artifact": artifact, "reason": f"{type(exc).__name__}: {exc}"})
+            logger.warning(
+                "Skipping %s: %s (%s) — the arena that produces it did not run",
+                artifact,
+                exc,
+                type(exc).__name__,
+            )
+        else:
+            exported.append(artifact)
+
+    (tab_dir / "EXPORT_MANIFEST.json").write_text(
+        json.dumps(
+            {
+                "exported": exported,
+                "skipped": skipped,
+                "note": (
+                    "Artifacts are exported per arena. A skipped entry means its arena was "
+                    "not selected via --datasets, or produced no finite values."
+                ),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _export_official_table1_official_testset1_ood20(results: Dict[str, Any], tab_dir: Path, fig_dir: Path) -> None:
+    a1 = _require_arena(
+        results, "arena1_test_set1", ("LaMDiff_SeqOnly_Aggregate", "LaMDiff_Guided_Aggregate")
+    )
     seq_a1 = a1["LaMDiff_SeqOnly_Aggregate"]
     cfg_a1 = a1["LaMDiff_Guided_Aggregate"]
     lam_ref = OFFICIAL_TEST_SET_1_SUMMARY["LaMGen"]
@@ -376,7 +465,12 @@ def export_official_publication_artifacts(
         "\n".join(t1_tex) + "\n", encoding="utf-8"
     )
 
-    a2 = results["arena2_test_set2"]["LaMDiff_SeqOnly_10k_Aggregate"]
+
+
+def _export_official_table2_official_testset2_10k(results: Dict[str, Any], tab_dir: Path, fig_dir: Path) -> None:
+    a2 = _require_arena(
+        results, "arena2_test_set2", ("LaMDiff_SeqOnly_10k_Aggregate",)
+    )["LaMDiff_SeqOnly_10k_Aggregate"]
     l2 = OFFICIAL_TEST_SET_2_LAMGEN_SUMMARY
     t2_tex = [
         r"\begin{table}[htbp]",
@@ -397,7 +491,10 @@ def export_official_publication_artifacts(
         "\n".join(t2_tex) + "\n", encoding="utf-8"
     )
 
-    a3 = results["arena3_jnk3_gsk3b"]
+
+
+def _export_official_table3_official_jnk3_gsk3b(results: Dict[str, Any], tab_dir: Path, fig_dir: Path) -> None:
+    a3 = _require_arena(results, "arena3_jnk3_gsk3b")
     t3_tex = [
         r"\begin{table}[htbp]",
         r"\centering",
@@ -414,6 +511,7 @@ def export_official_publication_artifacts(
             f"{disp} & {bm['validity']*100:.1f} & {bm['int_div']:.3f} & {bm['usr_qed']*100:.2f} & {bm['usr_sa']*100:.2f} & {bm['usr_docking']*100:.2f} & {bm['success_rate']*100:.2f} \\\\"
         )
     t3_tex.append(r"\midrule")
+    our_rows = 0
     for our_key, our_label in [
         ("LaMDiff_ZeroShot_SeqOnly", r"\textbf{LaMDiff (Zero-Shot, Seq-Only)}"),
         ("LaMDiff_FT_SeqOnly", r"\textbf{LaMDiff-FT (Seq-Only)}"),
@@ -421,15 +519,26 @@ def export_official_publication_artifacts(
     ]:
         if our_key in a3:
             om = a3[our_key]
+            our_rows += 1
             t3_tex.append(
                 f"{our_label} & {om['validity']*100:.1f} & {om['int_div']:.3f} & {om['usr_qed']*100:.2f} & {om['usr_sa']*100:.2f} & {om['usr_docking']*100:.2f} & {om['success_rate']*100:.2f} \\\\"
             )
+    if our_rows == 0:
+        # The arena ran but exposes none of the expected method keys: emitting baseline-only
+        # rows would produce a table that silently omits the method under test.
+        raise KeyError(
+            "arena3_jnk3_gsk3b (no LaMDiff rows: none of "
+            "LaMDiff_ZeroShot_SeqOnly / LaMDiff_FT_SeqOnly / LaMDiff_FT_Guided present)"
+        )
     t3_tex.extend([r"\bottomrule", r"\end{tabular}", r"\end{table}"])
     (tab_dir / "table3_official_jnk3_gsk3b.tex").write_text(
         "\n".join(t3_tex) + "\n", encoding="utf-8"
     )
 
-    a4 = results["arena4_oncology"]
+
+
+def _export_official_table4_official_oncology(results: Dict[str, Any], tab_dir: Path, fig_dir: Path) -> None:
+    a4 = _require_arena(results, "arena4_oncology", ("EGFR_HER2",))
     t4_tex = [
         r"\begin{table}[htbp]",
         r"\centering",
@@ -461,7 +570,10 @@ def export_official_publication_artifacts(
         "\n".join(t4_tex) + "\n", encoding="utf-8"
     )
 
-    a5 = results["arena5_selectivity_and_ablations"]
+
+
+def _export_official_table5_selectivity_and_ablations(results: Dict[str, Any], tab_dir: Path, fig_dir: Path) -> None:
+    a5 = _require_arena(results, "arena5_selectivity_and_ablations", ("selectivity",))
     t5_tex = [
         r"\begin{table}[htbp]",
         r"\centering",
@@ -488,6 +600,11 @@ def export_official_publication_artifacts(
         "\n".join(t5_tex) + "\n", encoding="utf-8"
     )
 
+
+
+def _export_official_figures(results: Dict[str, Any], tab_dir: Path, fig_dir: Path) -> None:
+    # `a1` used to be inherited from the (now separate) table-1 block.
+    a1 = _require_arena(results, "arena1_test_set1", ("per_pair_comparison",))
     fig, axes = plt.subplots(1, 3, figsize=(14.0, 4.2), dpi=300)
     s1 = results["training_history"]["stage1_geom_drugs"]
     s2 = results["training_history"]["stage2_official_split"]
@@ -560,9 +677,9 @@ def export_official_publication_artifacts(
         labels = [p["pair_label"] for p in per_pair]
         x = np.arange(len(labels))
         w = 0.27
-        dd_vals = [-0.5 * (p["dualdiff_t1"] + p["dualdiff_t2"]) for p in per_pair]
-        lg_vals = [-0.5 * (p["lamgen_t1"] + p["lamgen_t2"]) for p in per_pair]
-        ld_vals = [-p["lamdiff_seqonly_top50_mean"] for p in per_pair]
+        dd_vals = [_negative_mean(p["dualdiff_t1"], p["dualdiff_t2"]) for p in per_pair]
+        lg_vals = [_negative_mean(p["lamgen_t1"], p["lamgen_t2"]) for p in per_pair]
+        ld_vals = [_negative(p["lamdiff_seqonly_top50_mean"]) for p in per_pair]
         ax.bar(x - w, dd_vals, width=w, label="DualDiff (Official)", color="#81b29a")
         ax.bar(x, lg_vals, width=w, label="LaMGen (Official)", color="#e07a5f")
         ax.bar(
@@ -584,3 +701,5 @@ def export_official_publication_artifacts(
         fig2.savefig(fig_dir / "official_testset1_20pairs_comparison.pdf")
         fig2.savefig(fig_dir / "official_testset1_20pairs_comparison.png", dpi=300)
         plt.close(fig2)
+
+

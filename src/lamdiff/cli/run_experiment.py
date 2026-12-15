@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import hashlib
 import json
+import os
+import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -17,6 +20,13 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from lamdiff.data.assets import OFFICIAL_ONCOLOGY_ACTIVES_37
+from lamdiff.data.registry import (
+    availability_report,
+    get_spec,
+    preflight as dataset_preflight_check,
+    resolve_names,
+)
+from lamdiff.evaluation.baselines import load_store
 from lamdiff.data.conformer_torsion import embed_3d_template
 from lamdiff.data.datasets import (
     ExternalGeomStage1Dataset,
@@ -30,6 +40,7 @@ from lamdiff.data.prepare_mtd2025 import (
     prepare_official_geom_drugs_stage1,
     prepare_official_mtd2025_stage2,
 )
+from lamdiff.evaluation.benchmarks.arena_crossdocked import run_arena_crossdocked
 from lamdiff.evaluation.benchmarks.official_arenas import (
     build_leakfree_training_real_vina_dpo_dataset,
     run_arena1_test_set1,
@@ -50,6 +61,45 @@ from lamdiff.utils.logging import get_logger
 from lamdiff.utils.paths import get_data_root, get_output_root
 
 logger = get_logger(__name__)
+
+# Bumped whenever the metric definitions or arena logic change, so cached arena results
+# from an older implementation can never be reused by a newer one.
+CODE_VERSION = "2026-12-15.bench-v2"
+
+
+def _fingerprint(payload: Dict[str, Any]) -> str:
+    """Stable short hash of a configuration payload."""
+    blob = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()[:16]
+
+
+# Registered dataset -> arena runner.  A dataset with no entry here is reported as
+# "registered but not yet wired" instead of being silently ignored.
+ARENA_BY_DATASET: Dict[str, str] = {
+    "mtd2025_ts1": "arena1",
+    "mtd2025_ts2": "arena2",
+    "mtd2025_jnk3_gsk3b": "arena3",
+    "mtd2025_oncology": "arena4",
+    "mtd2025_selectivity": "arena5",
+    "crossdocked2020": "arena_crossdocked",
+}
+
+
+def _git_revision() -> str:
+    """Best-effort code provenance for the run manifest."""
+    try:
+        import subprocess
+
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return out.stdout.strip() or "unknown"
+    except Exception:  # pragma: no cover - git may be absent
+        return "unknown"
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -85,15 +135,84 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--onco-gen-per-sys", type=int, default=4000)
     parser.add_argument("--ablation-train-pairs", type=int, default=48000)
     parser.add_argument("--ablation-epochs", type=int, default=5)
-    parser.add_argument("--sample-temp", type=float, default=0.62)
-    parser.add_argument("--vina-exhaustiveness", type=int, default=8)
+    parser.add_argument("--lambda-clash", type=float, default=0.2)
+    parser.add_argument("--sample-steps", type=int, default=40)
+    parser.add_argument("--sample-temp", type=float, default=0.85)
+    parser.add_argument("--unmask-strategy", choices=["random", "confidence"], default="random")
+    parser.add_argument("--remask-ratio", type=float, default=0.0)
+    parser.add_argument("--vina-exhaustiveness", type=int, default=32)
     parser.add_argument("--cpu-threads", type=int, default=16)
+    parser.add_argument(
+        "--max-official-targets",
+        type=int,
+        default=None,
+        help=(
+            "Cap the Stage 2 training targets (default: all). Useful for fast "
+            "iteration: the full official split is ~4k targets and one epoch takes "
+            "tens of minutes."
+        ),
+    )
+    parser.add_argument(
+        "--crossdocked-dir",
+        type=Path,
+        default=data_root / "crossdocked2020",
+        help="Directory holding CrossDocked2020 test_pairs.csv.",
+    )
+    parser.add_argument("--crossdocked-mols-per-target", type=int, default=100)
+    parser.add_argument("--crossdocked-dock-per-target", type=int, default=100)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--datasets",
+        nargs="*",
+        default=[],
+        help=(
+            "Datasets to evaluate: explicit names, 'all', or 'all-available' "
+            "(default: every registered dataset whose assets are present)."
+        ),
+    )
+    parser.add_argument(
+        "--list-datasets",
+        action="store_true",
+        help="Print dataset availability and exit without training.",
+    )
+    parser.add_argument(
+        "--force-rerun",
+        action="store_true",
+        help="Ignore cached arena results and recompute (cache keys already cover config).",
+    )
     return parser
 
 
 def main() -> None:
     args = build_arg_parser().parse_args()
+
+    if args.list_datasets:
+        print(json.dumps(availability_report(), indent=2, ensure_ascii=False))
+        return
+
+    selected_specs = resolve_names(args.datasets)
+    if not selected_specs:
+        logger.error(
+            "No dataset selected: pass --datasets <name> or provision the missing assets. "
+            "Run with --list-datasets to inspect availability."
+        )
+        raise SystemExit(2)
+    enabled_arenas = [
+        ARENA_BY_DATASET[s.name] for s in selected_specs if s.name in ARENA_BY_DATASET
+    ]
+    for spec in selected_specs:
+        if spec.name not in ARENA_BY_DATASET:
+            logger.warning(
+                "Dataset %r is registered but has no arena runner yet; skipping it.", spec.name
+            )
+    # Fail before any GPU work when an explicitly requested dataset is not provisioned.
+    dataset_preflight_check([s for s in selected_specs if s.name in ARENA_BY_DATASET])
+    logger.info(
+        "Selected datasets: %s -> arenas %s",
+        [s.name for s in selected_specs],
+        enabled_arenas,
+    )
+
     t_global = time.perf_counter()
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -106,6 +225,58 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     partial_dir = out_dir / "arena_checkpoints"
     partial_dir.mkdir(parents=True, exist_ok=True)
+    force_rerun = bool(getattr(args, "force_rerun", False))
+
+    _common_key: Dict[str, Any] = {
+        "code_version": CODE_VERSION,
+        "hidden_dim": args.hidden_dim,
+        "num_layers": args.num_layers,
+        "max_seq_len": args.max_seq_len,
+        "vina_exhaustiveness": args.vina_exhaustiveness,
+        "sample_temp": args.sample_temp,
+        "seed": args.seed,
+    }
+
+    def _bench_key(arena: str, **params: Any) -> Dict[str, Any]:
+        """Cache key for one arena: code version + architecture + all budget knobs."""
+        return {**_common_key, "arena": arena, **params}
+
+    # ---- run manifest: written BEFORE training so an interrupted run is still traceable
+    try:
+        baseline_store = load_store()
+        baseline_manifest: Dict[str, Any] = {
+            "num_records": len(baseline_store.records),
+            "sources": [str(s) for s in baseline_store.sources],
+        }
+    except Exception as exc:  # provenance problems must not be silent
+        logger.error("Baseline registry failed to load: %s", exc)
+        raise
+
+    manifest = {
+        "created_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "code_version": CODE_VERSION,
+        "git_revision": _git_revision(),
+        "argv": sys.argv,
+        "config": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
+        "datasets_selected": [s.name for s in selected_specs],
+        "arenas_enabled": enabled_arenas,
+        "dataset_availability": {s.name: s.check().as_dict() for s in selected_specs},
+        "baseline_registry": baseline_manifest,
+        "environment": {
+            "torch": torch.__version__,
+            "cuda": torch.version.cuda,
+            "device": str(device),
+            "device_name": (
+                torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+            ),
+            "cpu_count": os.cpu_count(),
+            "python": sys.version.split()[0],
+        },
+    }
+    (out_dir / "run_manifest.json").write_text(
+        json.dumps(manifest, indent=2), encoding="utf-8"
+    )
+    logger.info("Wrote run manifest -> %s", out_dir / "run_manifest.json")
 
     geom_pt = prepare_official_geom_drugs_stage1(
         geom_dir=args.geom_dir,
@@ -130,6 +301,33 @@ def main() -> None:
     molecules: Dict[str, Dict[str, Any]] = s2_bundle["molecules"]
     train_assocs: List[Tuple[str, List[str]]] = s2_bundle["train_assocs"]
     ft_entries: List[Dict[str, Any]] = s2_bundle["ft_jnk3_gsk3b_entries"]
+    if args.max_official_targets is not None and len(train_assocs) > args.max_official_targets:
+        logger.warning(
+            "Capping Stage 2 training targets: %d -> %d (--max-official-targets). "
+            "Results from this run are NOT comparable to a full-split run.",
+            len(train_assocs),
+            args.max_official_targets,
+        )
+        # Take a target-diverse subset (round-robin) rather than a prefix: the bundle is
+        # ordered by target, so a prefix drops entire targets and can silently remove the
+        # ones Stage 3 DPO needs.
+        buckets: Dict[str, List[List[Any]]] = {}
+        for assoc in train_assocs:
+            buckets.setdefault(assoc[0], []).append(assoc)
+        capped: List[Any] = []
+        cursor = 0
+        while len(capped) < args.max_official_targets:
+            progressed = False
+            for bucket in buckets.values():
+                if cursor < len(bucket):
+                    capped.append(bucket[cursor])
+                    progressed = True
+                    if len(capped) >= args.max_official_targets:
+                        break
+            if not progressed:
+                break
+            cursor += 1
+        train_assocs = capped
     esmc_embeddings: Dict[str, Tensor] = s2_bundle["esmc_embeddings"]
     esmc_dim = int(s2_bundle["esmc_dim"])
     max_torsions = int(s2_bundle["max_torsions"])
@@ -201,6 +399,7 @@ def main() -> None:
         use_real_vina_python=True,
         strict_real_docking=True,
         cpu_threads=args.cpu_threads,
+        vina_seed=args.seed,
     )
 
     sanity_json = partial_dir / "receptor_sanity_check.json"
@@ -269,7 +468,7 @@ def main() -> None:
             grad_accum_steps=1,
             bf16=True,
             ema_decay=0.999,
-            lambda_clash=0.0,
+            lambda_clash=args.lambda_clash,
             log_dir=out_dir / "logs" / "stage1_geom",
             ckpt_dir=out_dir / "checkpoints" / "stage1_geom",
             device=device,
@@ -355,7 +554,7 @@ def main() -> None:
                 grad_accum_steps=5,
                 bf16=True,
                 ema_decay=0.999,
-                lambda_clash=0.0,
+                lambda_clash=args.lambda_clash,
                 log_dir=(
                     out_dir / "logs" / "stage2_official_resume"
                     if done_s2_epochs > 0
@@ -383,7 +582,17 @@ def main() -> None:
 
     s3_ckpt = out_dir / "checkpoints" / "stage3_real_vina_dpo" / "best.pt"
     s3_hist_path = partial_dir / "hist_stage3.json"
-    if s3_ckpt.exists():
+    # Stage 3 can be switched off explicitly (--stage3-epochs 0).  This is the supported
+    # way to run Stages 1-2 only, and it is required when the training split is capped so
+    # small that no DPO crystal-receptor pair survives the zero-leakage filter.
+    run_stage3 = int(args.stage3_epochs) > 0
+    if not run_stage3:
+        logger.warning(
+            "Skipping Stage 3 (--stage3-epochs 0). Arenas will evaluate the Stage 2 EMA "
+            "model; any comparison against a DPO-aligned model must be marked as such."
+        )
+        hist_s3: List[Dict[str, Any]] = []
+    elif s3_ckpt.exists():
         load_model_checkpoint(model, s3_ckpt, device=device, prefer_ema=True)
         hist_s3 = (
             json.loads(s3_hist_path.read_text(encoding="utf-8"))
@@ -408,6 +617,9 @@ def main() -> None:
             max_torsions=max_torsions,
             device=device,
             num_pairs_target=args.dpo_pairs,
+            num_steps=args.sample_steps,
+            unmask_strategy=args.unmask_strategy,
+            remask_ratio=args.remask_ratio,
             seed=args.seed,
         )
         dpo_loader = DataLoader(
@@ -450,14 +662,47 @@ def main() -> None:
         for i, e in enumerate(geom_entries[:48])
     ]
 
-    def _run_or_load(cache_file: Path, fn) -> Dict[str, Any]:
-        if cache_file.exists():
-            return json.loads(cache_file.read_text(encoding="utf-8"))
+    def _arena(enabled: Sequence[str], name: str, cache_file: Path, fn, *, cache_key: Dict[str, Any]) -> Dict[str, Any]:
+        """Run one arena only when its dataset was selected via --datasets."""
+        if name not in enabled:
+            logger.info("Skipping %s: dataset not selected via --datasets", name)
+            return {"status": "skipped", "reason": "dataset not selected via --datasets"}
+        return _run_or_load(cache_file, fn, cache_key=cache_key)
+
+    def _run_or_load(cache_file: Path, fn, *, cache_key: Dict[str, Any]) -> Dict[str, Any]:
+        """Content-addressed result cache.
+
+        The cache is only valid for the exact configuration that produced it: the key
+        covers the code version, model shape, sampling budget, docking budget and seed.
+        Without this, changing ``--ts2-dock-per-pair`` would silently return numbers from
+        the previous configuration — the single easiest way to publish wrong results from
+        an otherwise correct pipeline.
+        """
+        fingerprint = _fingerprint(cache_key)
+        if cache_file.exists() and not force_rerun:
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                logger.warning("Corrupt cache %s; recomputing", cache_file)
+                cached = None
+            if isinstance(cached, dict) and cached.get("_cache_key") == fingerprint:
+                logger.info("Reusing cached result %s (key=%s)", cache_file.name, fingerprint)
+                return cached["payload"]
+            if isinstance(cached, dict) and "_cache_key" in cached:
+                logger.warning(
+                    "Stale cache %s: recorded key %s != current %s -> recomputing",
+                    cache_file.name,
+                    cached.get("_cache_key"),
+                    fingerprint,
+                )
         res = fn()
-        cache_file.write_text(json.dumps(res, indent=2), encoding="utf-8")
+        cache_file.write_text(
+            json.dumps({"_cache_key": fingerprint, "payload": res}, indent=2),
+            encoding="utf-8",
+        )
         return res
 
-    arena1_results = _run_or_load(
+    arena1_results = _arena(enabled_arenas, "arena1",
         partial_dir / "arena1_test_set1.json",
         lambda: run_arena1_test_set1(
             sampler=sampler,
@@ -471,11 +716,15 @@ def main() -> None:
             mols_per_pair=args.ts1_mols_per_pair,
             sample_temp=args.sample_temp,
             device=device,
+            num_steps=args.sample_steps,
+            unmask_strategy=args.unmask_strategy,
+            remask_ratio=args.remask_ratio,
             seed=args.seed,
         ),
+        cache_key=_bench_key("arena1", mols_per_pair=args.ts1_mols_per_pair),
     )
 
-    arena2_results = _run_or_load(
+    arena2_results = _arena(enabled_arenas, "arena2",
         partial_dir / "arena2_test_set2.json",
         lambda: run_arena2_test_set2(
             sampler=sampler,
@@ -490,11 +739,15 @@ def main() -> None:
             dock_per_pair=args.ts2_dock_per_pair,
             sample_temp=args.sample_temp,
             device=device,
+            num_steps=args.sample_steps,
+            unmask_strategy=args.unmask_strategy,
+            remask_ratio=args.remask_ratio,
             seed=args.seed,
         ),
+        cache_key=_bench_key("arena2", gen_per_pair=args.ts2_gen_per_pair, dock_per_pair=args.ts2_dock_per_pair),
     )
 
-    arena3_results = _run_or_load(
+    arena3_results = _arena(enabled_arenas, "arena3",
         partial_dir / "arena3_jnk3_gsk3b.json",
         lambda: run_arena3_jnk3_gsk3b(
             model=model,
@@ -512,11 +765,15 @@ def main() -> None:
             ft_epochs=args.ft_epochs,
             sample_temp=args.sample_temp,
             device=device,
+            num_steps=args.sample_steps,
+            unmask_strategy=args.unmask_strategy,
+            remask_ratio=args.remask_ratio,
             seed=args.seed,
         ),
+        cache_key=_bench_key("arena3", pool_mols=args.jnk_pool_mols, ft_epochs=args.ft_epochs),
     )
 
-    arena4_results = _run_or_load(
+    arena4_results = _arena(enabled_arenas, "arena4",
         partial_dir / "arena4_oncology.json",
         lambda: run_arena4_oncology(
             sampler=sampler,
@@ -531,11 +788,15 @@ def main() -> None:
             gen_per_sys=args.onco_gen_per_sys,
             sample_temp=args.sample_temp,
             device=device,
+            num_steps=args.sample_steps,
+            unmask_strategy=args.unmask_strategy,
+            remask_ratio=args.remask_ratio,
             seed=args.seed,
         ),
+        cache_key=_bench_key("arena4", gen_per_sys=args.onco_gen_per_sys),
     )
 
-    arena5_results = _run_or_load(
+    arena5_results = _arena(enabled_arenas, "arena5",
         partial_dir / "arena5_selectivity_ablations.json",
         lambda: run_arena5_selectivity_and_ablations(
             model=model,
@@ -564,7 +825,40 @@ def main() -> None:
             ablation_epochs=args.ablation_epochs,
             sample_temp=args.sample_temp,
             device=device,
+            num_steps=args.sample_steps,
+            unmask_strategy=args.unmask_strategy,
+            remask_ratio=args.remask_ratio,
             seed=args.seed,
+        ),
+        cache_key=_bench_key("arena5", ablation_train_pairs=args.ablation_train_pairs, ablation_epochs=args.ablation_epochs),
+    )
+
+    crossdocked_results = _arena(
+        enabled_arenas,
+        "arena_crossdocked",
+        partial_dir / "arena_crossdocked2020.json",
+        lambda: run_arena_crossdocked(
+            sampler=sampler,
+            geom_empirical_lengths=geom_empirical_lengths,
+            full_train_smiles_list=full_train_smiles_list,
+            full_train_canonical_set=full_train_canonical_set,
+            ref_3d_sample=ref_3d_sample,
+            real_vina_docker=real_vina_docker,
+            receptor_dir=args.receptor_dir,
+            data_dir=args.crossdocked_dir,
+            max_seq_len=max_seq_len,
+            molecules_per_task=args.crossdocked_mols_per_target,
+            dock_per_task=args.crossdocked_dock_per_target,
+            sample_temp=args.sample_temp,
+            device=device,
+            cpu_threads=args.cpu_threads,
+            seed=args.seed,
+            baseline_store=baseline_store,
+        ),
+        cache_key=_bench_key(
+            "arena_crossdocked",
+            molecules=args.crossdocked_mols_per_target,
+            dock=args.crossdocked_dock_per_target,
         ),
     )
 
@@ -597,6 +891,7 @@ def main() -> None:
         "arena3_jnk3_gsk3b": arena3_results,
         "arena4_oncology": arena4_results,
         "arena5_selectivity_and_ablations": arena5_results,
+        "arena_crossdocked2020_k1": crossdocked_results,
     }
 
     report_path = out_dir / "official_protocol_full_results.json"

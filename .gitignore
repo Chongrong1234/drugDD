@@ -18,6 +18,10 @@ ENV/
 .ruff_cache/
 
 # Experiment outputs, datasets, logs, and model weights (root-anchored)
+# The dev workspace exposes data/ and outputs/ as *symlinks*; the trailing-slash
+# directory rules above do not match a symlink, so they are listed explicitly.
+/data
+/outputs
 /outputs/
 /multirun/
 /checkpoints/

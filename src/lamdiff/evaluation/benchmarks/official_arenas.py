@@ -6,7 +6,7 @@ import copy
 import multiprocessing as mp
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -33,7 +33,10 @@ from lamdiff.data.datasets import (
 from lamdiff.data.prepare_mtd2025 import BENCHMARK_UNIPROT_MAP
 from lamdiff.data.splits import get_morgan_fingerprint
 from lamdiff.diffusion.async_scheduler import TopologyFirstScheduler
+from lamdiff.data.registry import get_spec
+from lamdiff.evaluation.baselines import load_store
 from lamdiff.evaluation.docking import ParallelDockingEvaluator
+from lamdiff.evaluation.protocol import PoolScores, Statistic, bootstrap_ci, compare
 from lamdiff.evaluation.metrics import (
     evaluate_jnk3_gsk3b_table1_protocol,
     evaluate_molecular_generation_suite,
@@ -59,6 +62,28 @@ from lamdiff.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _mean_of_available(*values: Optional[float]) -> Optional[float]:
+    """Mean over the values that exist; ``None`` when nothing was measured.
+
+    A target pair whose entire molecule pool fails docking (garbage molecules from an
+    undertrained model, an unreachable receptor, a Vina error) yields ``None`` per-target
+    scores.  Averaging those with ``+`` raises ``TypeError`` and kills the whole arena, so
+    every derived aggregate goes through here and reports "not measured" instead.
+    """
+    present = [float(v) for v in values if v is not None and np.isfinite(float(v))]
+    return round(float(np.mean(present)), 3) if present else None
+
+
+def _beats(ours: Optional[float], a: Optional[float], b: Optional[float]) -> bool:
+    """True only when our score exists and beats the baseline's available scores."""
+    if ours is None:
+        return False
+    if a is None and b is None:
+        return False
+    ref = _mean_of_available(a, b)
+    return ref is not None and float(ours) <= float(ref)
+
+
 def build_leakfree_training_real_vina_dpo_dataset(
     model: BiTriCoupleDiT,
     tokenizer: TopologyTokenizer,
@@ -72,9 +97,9 @@ def build_leakfree_training_real_vina_dpo_dataset(
     num_pairs_target: int = 3072,
     candidates_per_group: int = 96,
     min_vina_margin: float = 1.5,
-    num_steps: int = 60,
-    unmask_strategy: str = "confidence",
-    remask_ratio: float = 0.10,
+    num_steps: int = 40,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
     eta_qed: float = 1.5,
     eta_sa: float = 0.5,
     seed: int = 42,
@@ -102,7 +127,14 @@ def build_leakfree_training_real_vina_dpo_dataset(
 
     if not verified_pairs:
         raise RuntimeError(
-            "No training-only crystal receptor pairs matched allowed_train_base_targets!"
+            "No training-only crystal receptor pairs matched allowed_train_base_targets.\n"
+            f"  candidate pairs : {candidate_train_pairs}\n"
+            f"  training targets: {len(allowed_train_base_targets)} base target(s) in split\n"
+            f"  embeddings      : {len(esmc_embeddings)} target(s) with ESM-C vectors\n"
+            "Stage 3 needs at least one of those pairs fully inside the Stage 2 training "
+            "split. A very small `--max-official-targets` (or an over-aggressive training "
+            "filter) can remove them; raise the cap or pass --stage3-epochs 0 to run "
+            "Stages 1-2 only."
         )
 
     logger.info(
@@ -123,9 +155,9 @@ def build_leakfree_training_real_vina_dpo_dataset(
             empirical_lengths=empirical_lengths,
             device=device,
             seq_only_fair_mode=True,
-            pos_guidance_scale=2.0,
+            pos_guidance_scale=1.5,
             num_steps=num_steps,
-            temperature=0.68,
+            temperature=0.85,
             unmask_strategy=unmask_strategy,
             remask_ratio=remask_ratio,
             reconstruct_all_3d=True,
@@ -279,9 +311,9 @@ def run_arena1_test_set1(
     mols_per_pair: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 60,
-    unmask_strategy: str = "confidence",
-    remask_ratio: float = 0.10,
+    num_steps: int = 40,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -303,7 +335,7 @@ def run_arena1_test_set1(
             empirical_lengths=geom_empirical_lengths,
             device=device,
             seq_only_fair_mode=True,
-            pos_guidance_scale=2.0,
+            pos_guidance_scale=1.5,
             num_steps=num_steps,
             temperature=sample_temp,
             unmask_strategy=unmask_strategy,
@@ -333,7 +365,7 @@ def run_arena1_test_set1(
             device=device,
             seq_only_fair_mode=False,
             target_props_vec=[0.74, 2.4, 415.0, 75.0, 3.1],
-            pos_guidance_scale=2.2,
+            pos_guidance_scale=1.5,
             num_steps=num_steps,
             temperature=sample_temp,
             unmask_strategy=unmask_strategy,
@@ -362,7 +394,7 @@ def run_arena1_test_set1(
                 "target2": t2,
                 "lamdiff_seqonly_top50_t1": t50_t1,
                 "lamdiff_seqonly_top50_t2": t50_t2,
-                "lamdiff_seqonly_top50_mean": round(0.5 * (t50_t1 + t50_t2), 3),
+                "lamdiff_seqonly_top50_mean": _mean_of_available(t50_t1, t50_t2),
                 "lamdiff_guided_top50_mean": m_cfg["top50_mean_vina"],
                 "lamgen_t1": lg_t1,
                 "lamgen_t2": lg_t2,
@@ -420,12 +452,12 @@ def run_arena1_test_set1(
     wins_vs_dualdiff = sum(
         1
         for p in per_pair_comp
-        if p["lamdiff_seqonly_top50_mean"] <= 0.5 * (p["dualdiff_t1"] + p["dualdiff_t2"])
+        if _beats(p["lamdiff_seqonly_top50_mean"], p["dualdiff_t1"], p["dualdiff_t2"])
     )
     wins_vs_lamgen = sum(
         1
         for p in per_pair_comp
-        if p["lamdiff_seqonly_top50_mean"] <= 0.5 * (p["lamgen_t1"] + p["lamgen_t2"])
+        if _beats(p["lamdiff_seqonly_top50_mean"], p["lamgen_t1"], p["lamgen_t2"])
     )
     return {
         "num_pairs": 20,
@@ -436,6 +468,71 @@ def run_arena1_test_set1(
         "LaMDiff_Guided_Aggregate": _agg(cfg_pair_metrics),
         "Official_Baselines": OFFICIAL_TEST_SET_1_SUMMARY,
         "per_pair_comparison": per_pair_comp,
+    }
+
+
+def _summarise_aligned_ts2(per_pair: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Statistic-aligned TS2 summary with the experimental unit kept explicit.
+
+    LaMGen's published TS2 number is ONE molecule per pair, so the only statistic that can
+    be recomputed on our pool without changing the question is ``top1_best``.  The unit of
+    analysis is the target pair (n=10): per-pair deltas are averaged, and the interval comes
+    from a bootstrap over pairs — never over molecules nested inside a pair.
+    """
+    per_pair_rows: List[Dict[str, Any]] = []
+    pair_deltas: List[float] = []
+    pair_ours: List[float] = []
+    pair_theirs: List[float] = []
+    for p in per_pair:
+        rows = p.get("aligned_vs_lamgen_single_mol") or []
+        ours = [r["ours"] for r in rows if r.get("ours") is not None]
+        theirs = [r["theirs"] for r in rows if r.get("theirs") is not None]
+        if not ours or not theirs:
+            per_pair_rows.append(
+                {
+                    "pair_label": p.get("pair_label") or f"{p.get('target1')}+{p.get('target2')}",
+                    "ours_top1_mean": None,
+                    "theirs_single_mol_mean": None,
+                    "delta": None,
+                }
+            )
+            continue
+        our_mean = float(np.mean(ours))
+        their_mean = float(np.mean(theirs))
+        delta = our_mean - their_mean
+        pair_ours.append(our_mean)
+        pair_theirs.append(their_mean)
+        pair_deltas.append(delta)
+        per_pair_rows.append(
+            {
+                "pair_label": p.get("pair_label") or f"{p.get('target1')}+{p.get('target2')}",
+                "ours_top1_mean": round(our_mean, 3),
+                "theirs_single_mol_mean": round(their_mean, 3),
+                "delta": round(delta, 3),
+            }
+        )
+
+    ours_ci = bootstrap_ci(pair_ours, seed=0) if pair_ours else (float("nan"), float("nan"))
+    delta_ci = bootstrap_ci(pair_deltas, seed=1) if pair_deltas else (float("nan"), float("nan"))
+    return {
+        "statistic": "top1_best",
+        "note": (
+            "Recomputes the baseline's own statistic (single best molecule per target) on "
+            "our generated pool, so both sides answer the same question. This is NOT a "
+            "comparison against LaMGen's top-50 pool number."
+        ),
+        "unit_of_analysis": "target pair",
+        "n_pairs": len(per_pair),
+        "n_pairs_with_values": len(pair_deltas),
+        "ours_mean_of_pair_means": round(float(np.mean(pair_ours)), 3) if pair_ours else None,
+        "theirs_mean_of_pair_means": (
+            round(float(np.mean(pair_theirs)), 3) if pair_theirs else None
+        ),
+        "delta_mean_vs_lamgen": round(float(np.mean(pair_deltas)), 3) if pair_deltas else None,
+        "ours_ci95_over_pairs": [round(float(ours_ci[0]), 3), round(float(ours_ci[1]), 3)],
+        "delta_ci95_over_pairs": [round(float(delta_ci[0]), 3), round(float(delta_ci[1]), 3)],
+        "pairs_won": sum(1 for d in pair_deltas if d < 0),
+        "per_pair": per_pair_rows,
     }
 
 
@@ -452,9 +549,9 @@ def run_arena2_test_set2(
     dock_per_pair: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 60,
-    unmask_strategy: str = "confidence",
-    remask_ratio: float = 0.10,
+    num_steps: int = 40,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -473,11 +570,12 @@ def run_arena2_test_set2(
             empirical_lengths=geom_empirical_lengths,
             device=device,
             seq_only_fair_mode=True,
-            pos_guidance_scale=2.0,
-            num_steps=60,
+            pos_guidance_scale=1.5,
+            num_steps=num_steps,
             temperature=sample_temp,
-            unmask_strategy="confidence",
-            remask_ratio=0.10,
+            unmask_strategy=unmask_strategy,
+            remask_ratio=remask_ratio,
+            remask_t_range=remask_t_range,
             reconstruct_all_3d=False,
             reconstruct_3d_indices=list(range(rec_n)),
             seed=seed + 3000 + p_idx * 31,
@@ -526,20 +624,55 @@ def run_arena2_test_set2(
             "max_vina_mean": m_dock["max_vina_mean"],
             "dual_lt_minus8_rate": m_dock["dual_lt_minus8_rate"],
             "dual_lt_minus9_rate": m_dock["dual_lt_minus9_rate"],
-            "lamgen_ref_vina1": row_ref["vina1"],
-            "lamgen_ref_vina2": row_ref["vina2"],
+            "lamgen_ref_single_mol_vina1": row_ref["vina1"],
+            "lamgen_ref_single_mol_vina2": row_ref["vina2"],
             "sec_per_mol": lat_1k,
         }
+        # Statistic-aligned comparison.  The source table reports, per pair, ONE molecule;
+        # our vina_t1_mean is a mean over a docked pool.  Comparing them directly is the
+        # mismatch that produced a spurious multi-kcal/mol "gap", so the baseline statistic
+        # is recomputed on our own pool before anything is claimed.
+        pair_pool = PoolScores.from_metric_dict(
+            m_dock, targets=[t1, t2], n_generated=gen_per_pair
+        )
+        if pair_pool.n_docked < dock_n:
+            logger.warning(
+                "[TS2 %02d] pool truncated to %d docked rows (< %d requested); "
+                "top-k statistics are conservative",
+                p_idx + 1,
+                pair_pool.n_docked,
+                dock_n,
+            )
+        aligned = []
+        for tgt, ref_key in ((t1, "vina1"), (t2, "vina2")):
+            row = compare(
+                pair_pool,
+                method="LaMGen",
+                metric=f"vina@{tgt}",
+                baseline_value=row_ref[ref_key],
+                baseline_statistic=Statistic.TOP1_BEST,
+                target=tgt,
+            )
+            aligned.append(row.as_dict())
+        merged_p["aligned_vs_lamgen_single_mol"] = aligned
         ts2_per_pair.append(merged_p)
         logger.info(
-            "[TS2 %02d/10 %s+%s] Vina=(%.2f, %.2f) vs LaMGen=(%.2f, %.2f)",
+            "[TS2 %02d/10 %s+%s] ours top1=(%.2f, %.2f) vs LaMGen single mol=(%.2f, %.2f) "
+            "[statistic=top1_best]",
             p_idx + 1,
             t1,
             t2,
-            merged_p["vina_t1_mean"],
-            merged_p["vina_t2_mean"],
+            aligned[0]["ours"] if aligned[0]["ours"] is not None else float("nan"),
+            aligned[1]["ours"] if aligned[1]["ours"] is not None else float("nan"),
             row_ref["vina1"],
             row_ref["vina2"],
+        )
+        logger.info(
+            "[TS2 %02d/10] ours POOL mean=(%.2f, %.2f) [statistic=pool_mean] "
+            "-> compare only against a LaMGen pool mean",
+            p_idx + 1,
+            float("nan") if merged_p["vina_t1_mean"] is None else merged_p["vina_t1_mean"],
+            float("nan") if merged_p["vina_t2_mean"] is None else merged_p["vina_t2_mean"],
         )
 
     agg_keys = [
@@ -565,9 +698,10 @@ def run_arena2_test_set2(
     return {
         "total_generated_molecules": 10 * gen_per_pair,
         "LaMDiff_SeqOnly_10k_Aggregate": {
-            k: round(float(np.mean([p[k] for p in ts2_per_pair])), 4) for k in agg_keys
+            k: _mean_of_available(*[p.get(k) for p in ts2_per_pair]) for k in agg_keys
         },
         "Official_LaMGen_10k": OFFICIAL_TEST_SET_2_LAMGEN_SUMMARY,
+        "aligned_vs_lamgen_single_mol": _summarise_aligned_ts2(ts2_per_pair),
         "per_pair": ts2_per_pair,
     }
 
@@ -588,9 +722,9 @@ def run_arena3_jnk3_gsk3b(
     ft_epochs: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 60,
-    unmask_strategy: str = "confidence",
-    remask_ratio: float = 0.10,
+    num_steps: int = 40,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -604,11 +738,12 @@ def run_arena3_jnk3_gsk3b(
         empirical_lengths=geom_empirical_lengths,
         device=device,
         seq_only_fair_mode=True,
-        pos_guidance_scale=2.0,
-        num_steps=60,
+        pos_guidance_scale=1.5,
+        num_steps=num_steps,
         temperature=sample_temp,
-        unmask_strategy="confidence",
-        remask_ratio=0.10,
+        unmask_strategy=unmask_strategy,
+        remask_ratio=remask_ratio,
+        remask_t_range=remask_t_range,
         reconstruct_all_3d=True,
         seed=seed + 4000,
     )
@@ -643,7 +778,7 @@ def run_arena3_jnk3_gsk3b(
             lr=1.0e-4,
             bf16=True,
             ema_decay=0.995,
-            lambda_clash=0.0,
+            lambda_clash=0.2,
             log_dir=out_dir / "logs" / "ft_jnk3_gsk3b",
             ckpt_dir=out_dir / "checkpoints" / "lamdiff_ft_jnk3_gsk3b",
             device=device,
@@ -662,11 +797,12 @@ def run_arena3_jnk3_gsk3b(
         empirical_lengths=geom_empirical_lengths,
         device=device,
         seq_only_fair_mode=True,
-        pos_guidance_scale=2.0,
-        num_steps=60,
+        pos_guidance_scale=1.5,
+        num_steps=num_steps,
         temperature=sample_temp,
-        unmask_strategy="confidence",
-        remask_ratio=0.10,
+        unmask_strategy=unmask_strategy,
+        remask_ratio=remask_ratio,
+        remask_t_range=remask_t_range,
         reconstruct_all_3d=True,
         seed=seed + 4500,
     )
@@ -687,11 +823,12 @@ def run_arena3_jnk3_gsk3b(
         device=device,
         seq_only_fair_mode=False,
         target_props_vec=[0.74, 2.1, 410.0, 78.0, 3.0],
-        pos_guidance_scale=2.2,
-        num_steps=60,
+        pos_guidance_scale=1.5,
+        num_steps=num_steps,
         temperature=sample_temp,
-        unmask_strategy="confidence",
-        remask_ratio=0.10,
+        unmask_strategy=unmask_strategy,
+        remask_ratio=remask_ratio,
+        remask_t_range=remask_t_range,
         reconstruct_all_3d=True,
         seed=seed + 4800,
     )
@@ -726,9 +863,9 @@ def run_arena4_oncology(
     gen_per_sys: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 60,
-    unmask_strategy: str = "confidence",
-    remask_ratio: float = 0.10,
+    num_steps: int = 40,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -758,11 +895,12 @@ def run_arena4_oncology(
             empirical_lengths=geom_empirical_lengths,
             device=device,
             seq_only_fair_mode=True,
-            pos_guidance_scale=2.0,
-            num_steps=60,
+            pos_guidance_scale=1.5,
+            num_steps=num_steps,
             temperature=sample_temp,
-            unmask_strategy="confidence",
-            remask_ratio=0.10,
+            unmask_strategy=unmask_strategy,
+            remask_ratio=remask_ratio,
+            remask_t_range=remask_t_range,
             reconstruct_all_3d=False,
             seed=seed + 5000 + s_idx * 100,
         )
@@ -857,9 +995,9 @@ def run_arena5_selectivity_and_ablations(
     ablation_epochs: int,
     sample_temp: float,
     device: torch.device,
-    num_steps: int = 60,
-    unmask_strategy: str = "confidence",
-    remask_ratio: float = 0.10,
+    num_steps: int = 40,
+    unmask_strategy: str = "random",
+    remask_ratio: float = 0.0,
     remask_t_range: Tuple[float, float] = (0.2, 0.6),
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -882,12 +1020,13 @@ def run_arena5_selectivity_and_ablations(
         device=device,
         seq_only_fair_mode=False,
         target_props_vec=[0.75, 2.3, 370.0, 66.0, 2.8],
-        pos_guidance_scale=2.2,
-        neg_guidance_scale=1.8,
-        num_steps=60,
+        pos_guidance_scale=1.5,
+        neg_guidance_scale=1.2,
+        num_steps=num_steps,
         temperature=sample_temp,
-        unmask_strategy="confidence",
-        remask_ratio=0.10,
+        unmask_strategy=unmask_strategy,
+        remask_ratio=remask_ratio,
+        remask_t_range=remask_t_range,
         reconstruct_all_3d=True,
         seed=seed + 6000,
     )
@@ -902,12 +1041,13 @@ def run_arena5_selectivity_and_ablations(
         device=device,
         seq_only_fair_mode=False,
         target_props_vec=[0.75, 2.3, 370.0, 66.0, 2.8],
-        pos_guidance_scale=2.2,
+        pos_guidance_scale=1.5,
         neg_guidance_scale=0.0,
-        num_steps=60,
+        num_steps=num_steps,
         temperature=sample_temp,
-        unmask_strategy="confidence",
-        remask_ratio=0.10,
+        unmask_strategy=unmask_strategy,
+        remask_ratio=remask_ratio,
+        remask_t_range=remask_t_range,
         reconstruct_all_3d=True,
         seed=seed + 6000,
     )
@@ -952,11 +1092,12 @@ def run_arena5_selectivity_and_ablations(
             empirical_lengths=geom_empirical_lengths,
             device=device,
             seq_only_fair_mode=True,
-            pos_guidance_scale=2.0,
-            num_steps=60,
+            pos_guidance_scale=1.5,
+            num_steps=num_steps,
             temperature=sample_temp,
-            unmask_strategy="confidence",
-            remask_ratio=0.10,
+            unmask_strategy=unmask_strategy,
+            remask_ratio=remask_ratio,
+            remask_t_range=remask_t_range,
             reconstruct_all_3d=True,
             seed=seed + 7000,
         )
@@ -1022,7 +1163,7 @@ def run_arena5_selectivity_and_ablations(
             bf16=True,
             ema_decay=0.998,
             lambda_torus=lam_tor,
-            lambda_clash=0.0,
+            lambda_clash=0.2 if lam_tor > 0.0 else 0.0,
             log_dir=out_dir / "logs" / "ablations" / c_name,
             ckpt_dir=out_dir / "checkpoints" / "ablations" / c_name,
             device=device,
@@ -1040,11 +1181,12 @@ def run_arena5_selectivity_and_ablations(
             empirical_lengths=geom_empirical_lengths,
             device=device,
             seq_only_fair_mode=True,
-            pos_guidance_scale=2.0,
-            num_steps=60,
+            pos_guidance_scale=1.5,
+            num_steps=num_steps,
             temperature=sample_temp,
-            unmask_strategy="confidence",
-            remask_ratio=0.10,
+            unmask_strategy=unmask_strategy,
+            remask_ratio=remask_ratio,
+            remask_t_range=remask_t_range,
             reconstruct_all_3d=True,
             seed=seed + 7000,
         )
