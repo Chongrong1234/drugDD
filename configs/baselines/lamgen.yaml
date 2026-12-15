@@ -1,0 +1,388 @@
+# Provenance-tracked baseline records.
+#
+# Every number that appears in a results table must be declared here and must satisfy:
+#   provenance: reported     -> paper + table_ref + statistic are mandatory
+#   provenance: remeasured   -> run_id + docking_config + statistic are mandatory
+# Validation runs at load time (lamdiff.evaluation.baselines.load_store).
+#
+# `statistic` names WHICH aggregate the number is, so lamdiff.evaluation.protocol can
+# recompute the same aggregate on our own pool before any comparison is made.  Never
+# compare two numbers with different `statistic` values.
+#
+# Value semantics currently encoded (confirm against the source PDF/SI before submission;
+# recorded here rather than asserted in code so a correction is a data edit):
+#   top1_best     the single best/representative molecule the paper reports for a task
+#   mean_all      mean over all evaluated molecules
+#   top_k_mean    mean of the k best molecules (statistic_param = k)
+#
+# Source: LaMGen, Nature Communications 2026, DOI 10.1038/s41467-026-71737-w
+#         (Supplementary Information MOESM1, Source Data MOESM4, github.com/cholin01/LaMGen)
+# These were previously hardcoded as dict literals in src/lamdiff/data/assets.py.
+
+records:
+  # ---------------------------------------------------------------------------------
+  # MTD2025 Test Set 1 — 20 unseen low-homology pairs (SeqID < 0.4)
+  # ---------------------------------------------------------------------------------
+  - method: LaMGen
+    dataset: mtd2025_ts1
+    metric: top50_mean_vina
+    metric_definition: VinaDock
+    statistic: top_k_mean
+    statistic_param: 50
+    value: -8.63
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Summary of Official Test Set 1 (aggregate 'top50_mean_vina')"
+    protocol_note: >-
+      Their own receptor preparation and docking box. Not re-docked by us: treat as
+      reported-under-their-protocol until our remeasured record exists.
+
+  - method: LaMGen
+    dataset: mtd2025_ts1
+    metric: max_vina
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: -7.33
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 1 ('all_valid_max_vina_mean'), std=1.50"
+    protocol_note: >-
+      Mean over molecules of the worst-target score max_k Vina(x, P_k); our matching
+      quantity is PoolScores.joint under mean_all.
+
+  - method: LaMGen
+    dataset: mtd2025_ts1
+    metric: mean_vina
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: -7.90
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 1 ('all_valid_mean_vina')"
+
+  - method: LaMGen
+    dataset: mtd2025_ts1
+    metric: dual_lt_minus8_rate
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: 0.331
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 1 ('dual_lt_minus8_rate')"
+    protocol_note: "Fraction of molecules with Vina <= -8.0 on BOTH targets."
+
+  - method: LaMGen
+    dataset: mtd2025_ts1
+    metric: qed
+    metric_definition: QED
+    statistic: mean_all
+    value: 0.557
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 1 ('qed_mean')"
+
+  - method: LaMGen
+    dataset: mtd2025_ts1
+    metric: sa
+    metric_definition: SA
+    statistic: mean_all
+    value: 2.932
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 1 ('sa_mean')"
+
+  - method: LaMGen
+    dataset: mtd2025_ts1
+    metric: posebusters
+    metric_definition: PoseBusters
+    statistic: mean_all
+    value: 0.920
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 1 ('posebusters_pass_rate')"
+    protocol_note: "PoseBusters configuration (with/without receptor) not stated in source."
+
+  - method: LaMGen
+    dataset: mtd2025_ts1
+    metric: latency
+    metric_definition: Latency
+    statistic: mean_all
+    value: 0.44
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 1 ('sec_per_mol')"
+    protocol_note: >-
+      Generation-only latency on their hardware. Do NOT compare against a
+      generation+relax+dock number; timing boundary must match.
+
+  - method: LaMGen_wo_3D
+    dataset: mtd2025_ts1
+    metric: top50_mean_vina
+    metric_definition: VinaDock
+    statistic: top_k_mean
+    statistic_param: 50
+    value: -8.14
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Ablation 'w/o 3D' on Official Test Set 1"
+
+  - method: DualDiff
+    dataset: mtd2025_ts1
+    metric: top50_mean_vina
+    metric_definition: VinaDock
+    statistic: top_k_mean
+    statistic_param: 50
+    value: -7.73
+    provenance: reported
+    paper: "DualDiff (NeurIPS 2024) as tabulated by LaMGen, Nat. Commun. 2026"
+    table_ref: "Official Test Set 1 comparison table"
+    protocol_note: "Re-docking under our protocol pending; currently a cross-paper number."
+
+  - method: DualDiff
+    dataset: mtd2025_ts1
+    metric: max_vina
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: -6.61
+    provenance: reported
+    paper: "DualDiff (NeurIPS 2024) as tabulated by LaMGen, Nat. Commun. 2026"
+    table_ref: "Official Test Set 1 ('all_valid_max_vina_mean'), std=1.48"
+
+  - method: DualDiff
+    dataset: mtd2025_ts1
+    metric: dual_lt_minus8_rate
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: 0.178
+    provenance: reported
+    paper: "DualDiff (NeurIPS 2024) as tabulated by LaMGen, Nat. Commun. 2026"
+    table_ref: "Official Test Set 1 ('dual_lt_minus8_rate')"
+
+  - method: DualDiff
+    dataset: mtd2025_ts1
+    metric: posebusters
+    metric_definition: PoseBusters
+    statistic: mean_all
+    value: 0.680
+    provenance: reported
+    paper: "DualDiff (NeurIPS 2024) as tabulated by LaMGen, Nat. Commun. 2026"
+    table_ref: "Official Test Set 1 ('posebusters_pass_rate')"
+
+  # ---------------------------------------------------------------------------------
+  # MTD2025 Test Set 2 — 10 hybrid holdout pairs (1,000 molecules/pair protocol)
+  # NOTE: the aggregate summary and the per-pair table report DIFFERENT statistics.
+  #       Aggregates are pool means; per-pair entries are single molecules.  Comparing
+  #       our pool mean against the per-pair single molecule is the bug this file exists
+  #       to prevent.
+  # ---------------------------------------------------------------------------------
+  - method: LaMGen
+    dataset: mtd2025_ts2
+    metric: max_vina
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: -8.69
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 2 summary ('vina mean over 10,000 molecules'); use per-target"
+    protocol_note: >-
+      Aggregate pool mean over the 10,000-molecule Test Set 2 pool. Per-pair values in
+      the source are single molecules and must NOT be compared to a pool aggregate.
+
+  - method: LaMGen
+    dataset: mtd2025_ts2
+    metric: dual_lt_minus8_rate
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: 0.2166
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 2 summary ('dual_lt_minus8_rate')"
+
+  - method: LaMGen
+    dataset: mtd2025_ts2
+    metric: dual_lt_minus9_rate
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: 0.1229
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 2 summary ('dual_lt_minus9_rate')"
+
+  - method: LaMGen
+    dataset: mtd2025_ts2
+    metric: qed
+    metric_definition: QED
+    statistic: mean_all
+    value: 0.549
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 2 summary ('qed_mean')"
+
+  - method: LaMGen
+    dataset: mtd2025_ts2
+    metric: sa
+    metric_definition: SA
+    statistic: mean_all
+    value: 3.058
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 2 summary ('sa_mean')"
+
+  - method: LaMGen
+    dataset: mtd2025_ts2
+    metric: validity
+    metric_definition: Other
+    statistic: mean_all
+    value: 0.950
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 2 summary ('validity')"
+
+  - method: LaMGen
+    dataset: mtd2025_ts2
+    metric: int_div
+    metric_definition: Other
+    statistic: mean_all
+    value: 0.890
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 2 summary ('int_div')"
+
+  # Per-pair SINGLE-MOLECULE reports (statistic = top1_best). Present so the alignment
+  # layer can reproduce the comparison correctly; never treat as a pool statistic.
+  - method: LaMGen
+    dataset: mtd2025_ts2
+    metric: max_vina
+    metric_definition: VinaDock
+    statistic: top1_best
+    value: -8.90
+    pairs: ["P21917_WT", "P47870_WT"]
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "Official Test Set 2 per-pair row (P21917_WT + P47870_WT), single molecule"
+    protocol_note: "Single reported molecule for this pair; statistic=top1_best."
+
+  # ---------------------------------------------------------------------------------
+  # GSK3beta / JNK3 dual-target design (Table 1 style protocol)
+  # ---------------------------------------------------------------------------------
+  - method: LaMGen_FT
+    dataset: mtd2025_jnk3_gsk3b
+    metric: success_rate
+    metric_definition: SuccessRate
+    statistic: mean_all
+    value: 0.0846
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "GSK3beta/JNK3 success rate (fine-tuned)"
+    protocol_note: >-
+      USR/success definitions follow the source protocol; our implementation must
+      reproduce the exact definition before this row is used in a table.
+
+  - method: LaMGen_ZeroShot
+    dataset: mtd2025_jnk3_gsk3b
+    metric: success_rate
+    metric_definition: SuccessRate
+    statistic: mean_all
+    value: 0.0484
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "GSK3beta/JNK3 success rate (zero-shot)"
+
+  - method: AIxFuse
+    dataset: mtd2025_jnk3_gsk3b
+    metric: success_rate
+    metric_definition: SuccessRate
+    statistic: mean_all
+    value: 0.0540
+    provenance: reported
+    paper: "AIxFuse (Chem. Sci. 2024/2025) as tabulated by LaMGen, Nat. Commun. 2026"
+    table_ref: "GSK3beta/JNK3 comparison table"
+
+  - method: MARS
+    dataset: mtd2025_jnk3_gsk3b
+    metric: success_rate
+    metric_definition: SuccessRate
+    statistic: mean_all
+    value: 0.0215
+    provenance: reported
+    paper: "MARS (ICLR 2021) as tabulated by LaMGen, Nat. Commun. 2026"
+    table_ref: "GSK3beta/JNK3 comparison table"
+
+  - method: REINVENT_2_0
+    dataset: mtd2025_jnk3_gsk3b
+    metric: success_rate
+    metric_definition: SuccessRate
+    statistic: mean_all
+    value: 0.0173
+    provenance: reported
+    paper: "REINVENT 2.0 as tabulated by LaMGen, Nat. Commun. 2026"
+    table_ref: "GSK3beta/JNK3 comparison table"
+
+  - method: RationaleRL
+    dataset: mtd2025_jnk3_gsk3b
+    metric: success_rate
+    metric_definition: SuccessRate
+    statistic: mean_all
+    value: 0.0232
+    provenance: reported
+    paper: "RationaleRL (ICML 2020) as tabulated by LaMGen, Nat. Commun. 2026"
+    table_ref: "GSK3beta/JNK3 comparison table"
+
+  # ---------------------------------------------------------------------------------
+  # Oncology multi-target systems (top-500 LaMGen pools)
+  # ---------------------------------------------------------------------------------
+  - method: LaMGen
+    dataset: mtd2025_oncology
+    metric: max_vina
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: -8.79
+    pairs: ["EGFR", "HER2"]
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "EGFR/HER2 top-500 ('max_vina_mean'), std=1.05"
+
+  - method: LaMGen
+    dataset: mtd2025_oncology
+    metric: max_vina
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: -8.09
+    pairs: ["PI3K", "mTOR"]
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "PI3K/mTOR top-500 ('max_vina_mean'), std=0.63"
+
+  - method: LaMGen
+    dataset: mtd2025_oncology
+    metric: max_vina
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: -8.11
+    pairs: ["LSD1", "HDAC6"]
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "LSD1/HDAC6 top-500 ('max_vina_mean'), std=0.79"
+
+  - method: LaMGen
+    dataset: mtd2025_oncology
+    metric: max_vina
+    metric_definition: VinaDock
+    statistic: mean_all
+    value: -7.40
+    pairs: ["EGFR", "HER2", "VEGFR2"]
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "EGFR/HER2/VEGFR2 top-500 ('max_vina_mean'), std=2.83"
+
+  - method: LaMGen
+    dataset: mtd2025_oncology
+    metric: top10_max_vina
+    metric_definition: VinaDock
+    statistic: top_k_mean
+    statistic_param: 10
+    value: -10.79
+    pairs: ["EGFR", "HER2"]
+    provenance: reported
+    paper: "LaMGen, Nat. Commun. 2026, 10.1038/s41467-026-71737-w"
+    table_ref: "EGFR/HER2 top-500 ('top10_max_vina')"
