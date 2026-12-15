@@ -47,7 +47,32 @@ from lamdiff.data.splits import (
     stratify_target_pairs_by_seqid,
 )
 
+from lamdiff.data.registry import (
+    Availability,
+    DatasetSpec,
+    DatasetUnavailableError,
+    MetricProfile,
+    RequiredAsset,
+    TaskKind,
+    availability_report,
+    get_spec,
+    list_specs,
+    preflight,
+    resolve_names,
+)
+
 __all__ = [
+    "Availability",
+    "DatasetSpec",
+    "DatasetUnavailableError",
+    "MetricProfile",
+    "RequiredAsset",
+    "TaskKind",
+    "availability_report",
+    "get_spec",
+    "list_specs",
+    "preflight",
+    "resolve_names",
     "ConformerDecomposition",
     "DecontaminationResult",
     "ExternalGeomStage1Dataset",
